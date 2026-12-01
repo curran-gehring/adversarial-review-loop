@@ -71,7 +71,7 @@ rm -f "$OUT".correctness.gemini.log "$OUT".data.gemini.log "$OUT".ui.gemini.log 
   "$OUT".correctness.gemini-fallback.log "$OUT".data.gemini-fallback.log "$OUT".ui.gemini-fallback.log \
   "$OUT".correctness.codex.log "$OUT".data.codex.log "$OUT".ui.codex.log
 
-DEFAULT_PANEL="correctness=codex:gpt-6.1-sol,data=gemini:gemini-4-argon-high,ui=gemini:gemini-4-argon-high"
+DEFAULT_PANEL="correctness=codex:gpt-6.1-sol,data=gemini:gemini-4-neon-high,ui=gemini:gemini-4-neon-high"
 PANEL="${ARL_PANEL:-$DEFAULT_PANEL}"
 
 arl_require_diff "$DIFF" || exit 2
@@ -130,10 +130,11 @@ wait
 # agy infrastructure failures (not a REJECT the model actually wrote).
 GEMINI_FAILED='^VERDICT: REJECT -- gemini [a-z]+ lens (failed to run|did not return a successful result|emitted no verdict|could not build its request)'
 
-# A Gemini lens whose agy run failed (Argon quota, an outage) retries once on agy
+# A Gemini lens whose agy run failed (a quota, an outage, a retired model) retries once on agy
 # at ARL_GEMINI_FALLBACK_MODEL: same subscription, so it is tried before metered
 # OpenRouter. The first agy log is kept as <lens>.gemini.log.
-gemini_fb="${ARL_GEMINI_FALLBACK_MODEL:-gemini-3.8-flash-high}"
+# A different model from the default, so one model's quota or outage spares the retry.
+gemini_fb="${ARL_GEMINI_FALLBACK_MODEL:-gemini-4-carbon-high}"
 IFS=','
 for entry in $PANEL; do
   unset IFS
@@ -152,7 +153,7 @@ wait
 # Subscription lenses run first; OpenRouter is the fallback.
 # When agy fails to produce a review -- it errored, timed out, or gave no verdict --
 # that lens reruns on OpenRouter, and the agy log is kept beside it as
-# <lens>.gemini.log (or <lens>.gemini-fallback.log when the Flash retry above
+# <lens>.gemini.log (or <lens>.gemini-fallback.log when the agy retry above
 # already holds that name). Codex works the same way: a usage limit or crash leaves no
 # VERDICT line, so the lens reruns on the same model over OpenRouter and the
 # codex log is kept as <lens>.codex.log. A REJECT either one actually wrote is a

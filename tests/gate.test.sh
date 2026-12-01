@@ -39,7 +39,7 @@ printf 'diff --git a/x b/x\n' > "$work/d.diff"
 
 run_gate() { : > "$ARL_TEST_CALLS"; env -u ARL_PANEL -u ARL_GATE -u ARL_CLAUDE_MODEL -u ARL_CODEX_MODEL -u ARL_OPENROUTER_MODEL -u ARL_GEMINI_MODEL -u CODEX_SHELL -u CODEX_THREAD_ID -u CODEX_CI ARL_PRIMARY_MODEL=claude "$@" "$sandbox/gate.sh" "$work/d.diff" "$work/out" "ctx"; }
 
-# --- default: Gemini 4 Argon on data and ui (Curran 2026-11-10: gmail Gemini account) ----
+# --- default: Gemini 4 Neon on data and ui (Curran 2026-11-30: agy dropped Argon) ----
 run_gate ARL_DEFAULT_REPO="$work" >/dev/null 2>&1
 calls="$(cat "$ARL_TEST_CALLS")"
 case "$calls" in
@@ -51,12 +51,12 @@ case "$calls" in
   *) bad "default lost the codex correctness lens" ;;
 esac
 case "$calls" in
-  *data=gemini:gemini-4-argon-high,ui=gemini:gemini-4-argon-high*) ok "default runs data and ui on Gemini 4 Argon High" ;;
-  *) bad "default did not put data and ui on Gemini 4 Argon High (got: $calls)" ;;
+  *data=gemini:gemini-4-neon-high,ui=gemini:gemini-4-neon-high*) ok "default runs data and ui on Gemini 4 Neon High" ;;
+  *) bad "default did not put data and ui on Gemini 4 Neon High (got: $calls)" ;;
 esac
-run_gate ARL_GEMINI_MODEL=gemini-3.8-flash-high ARL_DEFAULT_REPO="$work" >/dev/null 2>&1
+run_gate ARL_GEMINI_MODEL=gemini-4-hydrogen-high ARL_DEFAULT_REPO="$work" >/dev/null 2>&1
 case "$(cat "$ARL_TEST_CALLS")" in
-  *data=gemini:gemini-3.8-flash-high,ui=gemini:gemini-3.8-flash-high*) ok "ARL_GEMINI_MODEL changes the Gemini lenses" ;;
+  *data=gemini:gemini-4-hydrogen-high,ui=gemini:gemini-4-hydrogen-high*) ok "ARL_GEMINI_MODEL changes the Gemini lenses" ;;
   *) bad "ARL_GEMINI_MODEL was ignored by the default panel" ;;
 esac
 
