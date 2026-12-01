@@ -175,6 +175,12 @@ run_fanout "$outp" ARL_GEMINI_MODEL=gemini-3.1-pro-high > /dev/null 2>&1
 grep -q -- '--model gemini-3.1-pro-high' "$ARL_STUB_ARGV" \
   && ok "request carries the configured model" \
   || bad "request does not carry ARL_GEMINI_MODEL"
+# Run directly with no model set, it uses a model agy still offers (the panel's default).
+outp="$work/model-default"
+run_fanout "$outp" -u ARL_GEMINI_MODEL > /dev/null 2>&1
+grep -q -- '--model gemini-4-neon-high' "$ARL_STUB_ARGV" \
+  && ok "the default model is gemini-4-neon-high" \
+  || bad "the default model is not gemini-4-neon-high"
 
 # --- 6. touched-file contents are inlined ----------------------------------
 # The backend runs agy without tool permissions, so it cannot open the repo

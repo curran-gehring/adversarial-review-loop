@@ -18,9 +18,9 @@
 # Each caught a real shipped bug the other missed. The panel runs both families.
 #
 # Correctness uses the opposite author family on its subscription. Data and UI
-# use Gemini 4 Argon High on Curran's personal Gemini account through agy
-# (Curran 2026-11-10, ending the 11-08 Codex/Claude-only interim). A failed
-# Argon lens retries on agy Gemini 3.8 Flash, then on OpenRouter Gemini; see
+# use Gemini 4 Neon High on Curran's personal Gemini account through agy
+# (Curran 2026-11-30, after agy dropped Gemini 4 Argon and 3.8 Flash). A failed
+# Neon lens retries on agy Gemini 4 Carbon High, then on OpenRouter Gemini; see
 # panel-review.sh.
 set -u
 
@@ -34,7 +34,7 @@ REPO="${4:-${ARL_DEFAULT_REPO:-$PWD}}"
 export ARL_CODEX_MODEL="${ARL_CODEX_MODEL:-gpt-6.1-sol}"  # Curran 2026-11-10 (was gpt-5.6-luna)
 export ARL_CLAUDE_MODEL="${ARL_CLAUDE_MODEL:-sonnet}"  # alias = latest Sonnet
 export ARL_OPENROUTER_MODEL="${ARL_OPENROUTER_MODEL:-google/gemini-3.8-flash}"
-export ARL_GEMINI_MODEL="${ARL_GEMINI_MODEL:-gemini-4-argon-high}"
+export ARL_GEMINI_MODEL="${ARL_GEMINI_MODEL:-gemini-4-neon-high}"
 
 # Match the single-model runner's author detection, with explicit author first.
 case "${ARL_PRIMARY_MODEL:-}" in

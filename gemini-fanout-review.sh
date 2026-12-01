@@ -19,7 +19,7 @@
 # every file the diff touches are inlined below the diff.
 #
 # env:
-#   ARL_GEMINI_MODEL     agy model id (default gemini-3.1-pro-high).
+#   ARL_GEMINI_MODEL     agy model id (default gemini-4-neon-high).
 #                        `agy models` lists valid ids.
 #   ARL_GEMINI_BIN       CLI to invoke (default agy)
 #   ARL_GEMINI_TIMEOUT   per-lens timeout, agy duration syntax (default 10m)
@@ -37,7 +37,7 @@ EXTRA="${3:-}"
 REPO="${4:-$PWD}"
 
 BIN="${ARL_GEMINI_BIN:-agy}"
-MODEL="${ARL_GEMINI_MODEL:-gemini-3.1-pro-high}"
+MODEL="${ARL_GEMINI_MODEL:-gemini-4-neon-high}"
 TIMEOUT="${ARL_GEMINI_TIMEOUT:-10m}"
 MAX_BYTES="${ARL_GEMINI_MAX_BYTES:-400000}"
 
