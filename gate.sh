@@ -80,6 +80,9 @@ export ARL_PANEL="${ARL_PANEL:-correctness=$correctness,data=gemini:$ARL_GEMINI_
 #     the current contents of every file the diff touches, not the whole tree.
 # openai/gpt-6.1-sol must stay on the proxy worker's ALLOWED_MODELS or this
 # fails closed with a 400 (adversarial-review-loop/openrouter-proxy).
+# ~/.arl-nocodex is a machine-wide switch for the same thing: agents already
+# running pick it up on their next gate run, which an env var cannot reach.
+[ -e "$HOME/.arl-nocodex" ] && [ -z "${ARL_GATE:-}" ] && ARL_GATE=nocodex
 if [ "${ARL_GATE:-panel}" = "nocodex" ]; then
   export ARL_PANEL="correctness=openrouter:openai/gpt-6.1-sol,data=openrouter:google/gemini-3.8-flash,ui=openrouter:google/gemini-3.8-flash"
   exec "$here/panel-review.sh" "$DIFF" "$OUT" "$EXTRA" "$REPO"
