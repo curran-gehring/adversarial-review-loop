@@ -122,6 +122,21 @@ case "$(cat "$ARL_TEST_CALLS")" in
   *) bad "the default panel lost codex without the switch file" ;;
 esac
 
+run_gate HOME="$work/switched" ARL_PANEL='correctness=codex:solo-model' ARL_DEFAULT_REPO="$work" >/dev/null 2>&1
+case "$(cat "$ARL_TEST_CALLS")" in
+  *correctness=codex:solo-model*) ok "an explicit ARL_PANEL wins over ~/.arl-nocodex" ;;
+  *) bad "~/.arl-nocodex overrode an explicit ARL_PANEL" ;;
+esac
+# With no HOME at all (set -u), the gate must still reach its runner rather
+# than die before the runner clears a previous run's verdict.
+: > "$ARL_TEST_CALLS"
+env -u HOME -u ARL_PANEL -u ARL_GATE ARL_PRIMARY_MODEL=claude ARL_DEFAULT_REPO="$work" \
+  "$sandbox/gate.sh" "$work/d.diff" "$work/out" "ctx" >/dev/null 2>&1
+case "$(cat "$ARL_TEST_CALLS")" in
+  panel-review.sh*) ok "an unset HOME still reaches the panel runner" ;;
+  *) bad "an unset HOME stopped the gate before its runner" ;;
+esac
+
 # --- single: one model, all three lenses -----------------------------------
 run_gate ARL_GATE=single ARL_DEFAULT_REPO="$work" >/dev/null 2>&1
 case "$(cat "$ARL_TEST_CALLS")" in
