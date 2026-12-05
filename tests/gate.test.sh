@@ -34,10 +34,13 @@ STUB
 done
 
 export ARL_TEST_CALLS="$work/calls.txt"
+# Every run gets its own HOME: a real ~/.arl-nocodex on the host must not reroute these tests.
+mkdir -p "$work/home" "$work/switched"
+: > "$work/switched/.arl-nocodex"
 : > "$ARL_TEST_CALLS"
 printf 'diff --git a/x b/x\n' > "$work/d.diff"
 
-run_gate() { : > "$ARL_TEST_CALLS"; env -u ARL_PANEL -u ARL_GATE -u ARL_CLAUDE_MODEL -u ARL_CODEX_MODEL -u ARL_OPENROUTER_MODEL -u ARL_GEMINI_MODEL -u CODEX_SHELL -u CODEX_THREAD_ID -u CODEX_CI ARL_PRIMARY_MODEL=claude "$@" "$sandbox/gate.sh" "$work/d.diff" "$work/out" "ctx"; }
+run_gate() { : > "$ARL_TEST_CALLS"; env -u ARL_PANEL -u ARL_GATE -u ARL_CLAUDE_MODEL -u ARL_CODEX_MODEL -u ARL_OPENROUTER_MODEL -u ARL_GEMINI_MODEL -u CODEX_SHELL -u CODEX_THREAD_ID -u CODEX_CI HOME="$work/home" ARL_PRIMARY_MODEL=claude "$@" "$sandbox/gate.sh" "$work/d.diff" "$work/out" "ctx"; }
 
 # --- default: Gemini 4 Neon on data and ui (Curran 2026-11-30: agy dropped Argon) ----
 run_gate ARL_DEFAULT_REPO="$work" >/dev/null 2>&1
@@ -98,6 +101,40 @@ esac
 case "$calls" in
   *data=openrouter:*ui=openrouter:*) ok "nocodex runs the remaining lenses over OpenRouter" ;;
   *) bad "nocodex did not route data/ui to OpenRouter" ;;
+esac
+
+# --- ~/.arl-nocodex: the same fallback as a machine-wide switch ------------
+# Agents already running cannot be handed a new env var; a file in HOME reaches
+# their next gate run.
+run_gate HOME="$work/switched" ARL_DEFAULT_REPO="$work" >/dev/null 2>&1
+case "$(cat "$ARL_TEST_CALLS")" in
+  *correctness=openrouter:openai/gpt-6.1-sol,data=openrouter:*) ok "~/.arl-nocodex switches the default panel to nocodex" ;;
+  *) bad "~/.arl-nocodex was ignored" ;;
+esac
+run_gate HOME="$work/switched" ARL_GATE=single ARL_DEFAULT_REPO="$work" >/dev/null 2>&1
+case "$(cat "$ARL_TEST_CALLS")" in
+  fanout-review.sh*) ok "an explicit ARL_GATE wins over ~/.arl-nocodex" ;;
+  *) bad "~/.arl-nocodex overrode an explicit ARL_GATE" ;;
+esac
+run_gate ARL_DEFAULT_REPO="$work" >/dev/null 2>&1
+case "$(cat "$ARL_TEST_CALLS")" in
+  *codex:*) ok "without ~/.arl-nocodex the default panel keeps codex" ;;
+  *) bad "the default panel lost codex without the switch file" ;;
+esac
+
+run_gate HOME="$work/switched" ARL_PANEL='correctness=codex:solo-model' ARL_DEFAULT_REPO="$work" >/dev/null 2>&1
+case "$(cat "$ARL_TEST_CALLS")" in
+  *correctness=codex:solo-model*) ok "an explicit ARL_PANEL wins over ~/.arl-nocodex" ;;
+  *) bad "~/.arl-nocodex overrode an explicit ARL_PANEL" ;;
+esac
+# With no HOME at all (set -u), the gate must still reach its runner rather
+# than die before the runner clears a previous run's verdict.
+: > "$ARL_TEST_CALLS"
+env -u HOME -u ARL_PANEL -u ARL_GATE ARL_PRIMARY_MODEL=claude ARL_DEFAULT_REPO="$work" \
+  "$sandbox/gate.sh" "$work/d.diff" "$work/out" "ctx" >/dev/null 2>&1
+case "$(cat "$ARL_TEST_CALLS")" in
+  panel-review.sh*) ok "an unset HOME still reaches the panel runner" ;;
+  *) bad "an unset HOME stopped the gate before its runner" ;;
 esac
 
 # --- single: one model, all three lenses -----------------------------------

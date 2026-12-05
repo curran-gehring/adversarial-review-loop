@@ -54,6 +54,8 @@ else
 fi
 # Model overrides now affect the panel too, so escalation cannot silently stay
 # on the routine model. An explicit panel remains the highest-priority choice.
+# Whether the caller chose a panel, read before the default below fills it in.
+_arl_panel_given="${ARL_PANEL:+1}"
 export ARL_PANEL="${ARL_PANEL:-correctness=$correctness,data=gemini:$ARL_GEMINI_MODEL,ui=gemini:$ARL_GEMINI_MODEL}"
 
 
@@ -80,6 +82,12 @@ export ARL_PANEL="${ARL_PANEL:-correctness=$correctness,data=gemini:$ARL_GEMINI_
 #     the current contents of every file the diff touches, not the whole tree.
 # openai/gpt-6.1-sol must stay on the proxy worker's ALLOWED_MODELS or this
 # fails closed with a 400 (adversarial-review-loop/openrouter-proxy).
+# ~/.arl-nocodex is a machine-wide switch for the same thing: agents already
+# running pick it up on their next gate run, which an env var cannot reach.
+# An explicit ARL_GATE or ARL_PANEL wins, and an unset HOME (set -u) skips it.
+if [ -n "${HOME:-}" ] && [ -e "$HOME/.arl-nocodex" ] && [ -z "${ARL_GATE:-}" ] && [ -z "$_arl_panel_given" ]; then
+  ARL_GATE=nocodex
+fi
 if [ "${ARL_GATE:-panel}" = "nocodex" ]; then
   export ARL_PANEL="correctness=openrouter:openai/gpt-6.1-sol,data=openrouter:google/gemini-3.8-flash,ui=openrouter:google/gemini-3.8-flash"
   exec "$here/panel-review.sh" "$DIFF" "$OUT" "$EXTRA" "$REPO"
