@@ -54,6 +54,12 @@ arl_abs() {
   esac
 }
 
+# Every Python the gate runs writes UTF-8. On Windows its stdout is otherwise the
+# console code page (cp1252), and a model reply holding a character outside it
+# (U+201F from a smart-quote diff) raised UnicodeEncodeError, so a finished review
+# was logged as a failed lens. The logs are read as UTF-8 everywhere.
+export PYTHONIOENCODING=utf-8
+
 # arl_pick_python — print the first interpreter that actually RUNS.
 # Resolving is not enough: on Windows `python3` is usually the App Execution
 # Alias stub, which satisfies `command -v` and then fails at launch with

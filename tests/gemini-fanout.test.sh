@@ -320,6 +320,21 @@ grep -q 'SPACED_FILE_MARKER' "$ARL_STUB_STDIN" \
   && ok "inlines touched files whose paths contain spaces" \
   || bad "dropped a touched file because its path contains a space"
 
+# --- 16. a reply with characters outside the console code page still lands ---
+# On Windows Python's stdout is cp1252, so the U+201F that FirstWord's smart-quote
+# fix put in a diff (and so in Gemini's reply) raised UnicodeEncodeError: a
+# finished review was logged as "did not return a successful result".
+# PYTHONIOENCODING=cp1252 reproduces that console on any machine.
+outp="$work/unicode"
+run_fanout "$outp" PYTHONIOENCODING=cp1252 \
+  ARL_STUB_RESPONSE="$(printf 'keeps \342\200\237smart\342\200\235 quotes\\nVERDICT: APPROVE')" \
+  > "$work/unicode.out" 2>&1
+for lens in correctness data ui; do
+  grep -qE '^[[:space:]]*VERDICT[[:space:]]*:[[:space:]]*APPROVE' "${outp}.${lens}.log" \
+    && grep -q 'smart' "${outp}.${lens}.log" \
+    && ok "${lens} logs a reply holding non-cp1252 characters" \
+    || bad "${lens} lost a reply holding non-cp1252 characters"
+done
 printf '\n'
 if [ "$fails" -eq 0 ]; then
   printf 'gemini-fanout: ALL PASS\n'; exit 0

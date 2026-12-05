@@ -195,6 +195,20 @@ else
     || bad "a proxy run with no credential does not name ARL_PROXY_TOKEN"
 fi
 
+# --- 11. a reply with characters outside the console code page still lands ---
+# On Windows Python's stdout is cp1252: a reply holding U+201F raised
+# UnicodeEncodeError and read as "an unparseable response". PYTHONIOENCODING=cp1252
+# reproduces that console on any machine.
+outp="$work/unicode"
+run_fanout "$outp" OPENROUTER_API_KEY=sk-test ARL_OPENROUTER_MODEL=vendor/model-x PYTHONIOENCODING=cp1252 \
+  ARL_STUB_BODY='{"choices":[{"message":{"content":"keeps \u201fsmart\u201d quotes\nVERDICT: APPROVE"}}]}' \
+  > "$work/unicode.out" 2>&1
+for lens in correctness data ui; do
+  grep -qE '^[[:space:]]*VERDICT[[:space:]]*:[[:space:]]*APPROVE' "${outp}.${lens}.log" \
+    && grep -q 'smart' "${outp}.${lens}.log" \
+    && ok "${lens} logs a reply holding non-cp1252 characters" \
+    || bad "${lens} lost a reply holding non-cp1252 characters"
+done
 printf '\n'
 if [ "$fails" -eq 0 ]; then
   printf 'openrouter-fanout: ALL PASS\n'; exit 0
