@@ -79,10 +79,66 @@ case "$(cat "$ARL_TEST_CALLS")" in
   *correctness=claude:claude-opus-5,data=gemini:*) ok "Codex escalation uses Opus on correctness" ;;
   *) bad "Codex escalation ignored" ;;
 esac
-run_gate CODEX_THREAD_ID=test ARL_PRIMARY_MODEL=claude ARL_CODEX_MODEL=gpt-5.6-sol >/dev/null 2>&1
+run_gate CODEX_THREAD_ID=test ARL_PRIMARY_MODEL=claude ARL_CODEX_MODEL=gpt-5.6-sol ARL_DEFAULT_REPO="$work" >/dev/null 2>&1
 case "$(cat "$ARL_TEST_CALLS")" in
   *correctness=codex:gpt-5.6-sol,data=gemini:*) ok "explicit Claude author overrides detection and escalation uses Sol" ;;
   *) bad "Claude escalation ignored" ;;
+esac
+
+# --- personal repos: all three lenses on codex (Curran 2026-12-17) ----------
+# A repo whose origin belongs to curran-gehring is reviewed by codex alone; the
+# org's repos keep the two-family panel.
+repo_with_origin() {   # repo_with_origin <dir> <url>
+  mkdir -p "$1" && git -C "$1" init -q && git -C "$1" remote add origin "$2"
+}
+repo_with_origin "$work/personal-ssh" "git@github.com:curran-gehring/FirstWord.git"
+repo_with_origin "$work/personal-https" "https://github.com/curran-gehring/Rendition.git"
+repo_with_origin "$work/org" "git@github.com:tuckermilling/tucker_bi.git"
+all_codex='correctness=codex:gpt-6.1-sol,data=codex:gpt-6.1-sol,ui=codex:gpt-6.1-sol'
+for dir in personal-ssh personal-https; do
+  run_gate ARL_DEFAULT_REPO="$work/$dir" >/dev/null 2>&1
+  case "$(cat "$ARL_TEST_CALLS")" in
+    panel-review.sh*"panel=$all_codex|"*) ok "a personal repo ($dir) runs all three lenses on codex" ;;
+    *) bad "a personal repo ($dir) did not get the all-codex panel (got: $(cat "$ARL_TEST_CALLS"))" ;;
+  esac
+done
+run_gate ARL_DEFAULT_REPO="$work/org" >/dev/null 2>&1
+case "$(cat "$ARL_TEST_CALLS")" in
+  *"correctness=codex:gpt-6.1-sol,data=gemini:gemini-4-neon-high,ui=gemini:gemini-4-neon-high"*) ok "an org repo keeps the mixed panel" ;;
+  *) bad "an org repo lost the mixed panel" ;;
+esac
+run_gate ARL_DEFAULT_REPO="$work/personal-ssh" ARL_CODEX_MODEL=gpt-6.1-x >/dev/null 2>&1
+case "$(cat "$ARL_TEST_CALLS")" in
+  *"correctness=codex:gpt-6.1-x,data=codex:gpt-6.1-x,ui=codex:gpt-6.1-x"*) ok "ARL_CODEX_MODEL sets every lens of the personal panel" ;;
+  *) bad "ARL_CODEX_MODEL did not reach every personal lens" ;;
+esac
+# A git archive extract has no origin: the caller names the owner.
+run_gate ARL_DEFAULT_REPO="$work" ARL_REPO_OWNER=curran-gehring >/dev/null 2>&1
+case "$(cat "$ARL_TEST_CALLS")" in
+  *"panel=$all_codex|"*) ok "ARL_REPO_OWNER marks a repo with no origin as personal" ;;
+  *) bad "ARL_REPO_OWNER was ignored" ;;
+esac
+run_gate ARL_DEFAULT_REPO="$work/personal-ssh" ARL_REPO_OWNER=tuckermilling >/dev/null 2>&1
+case "$(cat "$ARL_TEST_CALLS")" in
+  *data=gemini:*) ok "ARL_REPO_OWNER wins over the origin" ;;
+  *) bad "ARL_REPO_OWNER did not win over the origin" ;;
+esac
+# A codex author still gets a Claude correctness lens: codex reviewing codex is the blind spot.
+run_gate ARL_PRIMARY_MODEL=codex ARL_DEFAULT_REPO="$work/personal-ssh" >/dev/null 2>&1
+case "$(cat "$ARL_TEST_CALLS")" in
+  *correctness=claude:sonnet,data=gemini:*) ok "a codex author on a personal repo keeps the mixed panel" ;;
+  *) bad "a codex author on a personal repo was reviewed by codex alone" ;;
+esac
+# The escape hatches still win.
+run_gate ARL_DEFAULT_REPO="$work/personal-ssh" ARL_PANEL='correctness=claude:x' >/dev/null 2>&1
+case "$(cat "$ARL_TEST_CALLS")" in
+  *"panel=correctness=claude:x|"*) ok "an explicit ARL_PANEL wins on a personal repo" ;;
+  *) bad "the personal panel overrode an explicit ARL_PANEL" ;;
+esac
+run_gate HOME="$work/switched" ARL_DEFAULT_REPO="$work/personal-ssh" >/dev/null 2>&1
+case "$(cat "$ARL_TEST_CALLS")" in
+  *correctness=openrouter:openai/gpt-6.1-sol,*) ok "~/.arl-nocodex still switches a personal repo off codex" ;;
+  *) bad "~/.arl-nocodex was ignored on a personal repo" ;;
 esac
 
 # --- nocodex: the fallback, no ChatGPT subscription required ---------------

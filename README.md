@@ -140,7 +140,7 @@ different reviewer needs only to honor the `VERDICT:` contract.
 | `fanout-review.sh` | Model-aware 3-lens parallel review (correctness / data / ui). Claude primary → Codex fan-out; Codex primary → Claude fan-out. APPROVE iff all three approve. |
 | `openrouter-fanout-review.sh` | Same 3 lenses against any OpenRouter-hosted model, for a reviewer outside both the Claude and Codex families. Select with `ARL_FANOUT_BACKEND=openrouter`; requires `OPENROUTER_API_KEY` (or `ARL_PROXY_TOKEN` behind the review proxy, see `openrouter-proxy/`) and `ARL_OPENROUTER_MODEL` (exact slug, no default). Inlines touched-file contents since HTTP cannot read the repo. Fails closed on transport error, non-200, unparseable body, or a missing `VERDICT:` line. |
 | `gemini-fanout-review.sh` | Same 3 lenses on Gemini via the Antigravity CLI (`agy`), billed to the Google AI Pro/Ultra subscription rather than per token. Select with `ARL_FANOUT_BACKEND=gemini`; tune with `ARL_GEMINI_MODEL` (default `gemini-3.1-pro-high`; `agy models` lists ids). Sends the prompt as stream-json on **stdin**, never argv — `agy -p` takes its prompt as an argument and Windows caps a command line near 32 KB. Inlines touched-file contents since it runs without tool permissions. Fails closed on non-zero exit, a non-`SUCCESS` result status, or a missing `VERDICT:` line. Note: `gemini` (Gemini CLI) itself is **not** usable here — Google cut individual plans off on 2026-06-18 and it now answers OAuth with `IneligibleTierError`/`UNSUPPORTED_CLIENT`. |
-| `gate.sh` | **The gate's entry point.** Picks the panel and the runner, then hands off. `ARL_GATE=panel` (default) is the mixed panel; `nocodex` drops to an all-OpenRouter panel that keeps two model families, for when the ChatGPT subscription is out of usage (an empty `~/.arl-nocodex` turns it on for every gate run on that machine, including agents already running, unless `ARL_GATE` or `ARL_PANEL` is set; it costs OpenRouter credit, so delete the file once codex is back); `single` puts all three lenses on one model, picked to be a *different* family from the author (Claude author → codex reviewer, codex author → Claude reviewer); `ARL_FORCE_CODEX_FANOUT=1` pins codex. The only per-host difference is the default repo_dir, supplied as `ARL_DEFAULT_REPO` by a thin `~/fanout-review.sh` shim, so both machines run identical gate logic. |
+| `gate.sh` | **The gate's entry point.** Picks the panel and the runner, then hands off. `ARL_GATE=panel` (default) is the mixed panel, or all codex for a Claude-authored diff in a personal repo (see below); `nocodex` drops to an all-OpenRouter panel that keeps two model families, for when the ChatGPT subscription is out of usage (an empty `~/.arl-nocodex` turns it on for every gate run on that machine, including agents already running, unless `ARL_GATE` or `ARL_PANEL` is set; it costs OpenRouter credit, so delete the file once codex is back); `single` puts all three lenses on one model, picked to be a *different* family from the author (Claude author → codex reviewer, codex author → Claude reviewer); `ARL_FORCE_CODEX_FANOUT=1` pins codex. The only per-host difference is the default repo_dir, supplied as `ARL_DEFAULT_REPO` by a thin `~/fanout-review.sh` shim, so both machines run identical gate logic. |
 | `lenses.sh` | Shared correctness/data/ui lens prompts + VERDICT rules, **and the shared safety preamble** (`arl_abs`, `arl_pick_python`), sourced by every backend so neither the wording nor the argument handling can drift between them. `arl_abs` makes the diff and out-prefix absolute before any backend cds to the repo — a relative diff read after that cd yields an EMPTY review that a model can APPROVE. `arl_pick_python` picks an interpreter that actually *runs*, since Windows' `python3` is an App Execution Alias that resolves and then fails to launch. `arl_with_repo_rules` adds the sections of the repo's `REVIEW-RULES.md` that match the diff's paths to every lens prompt (format in `docs/protocol.md`). |
 | `claude-fanout-review.sh` | Subscription-only Claude reviewer fan-out used when Codex is the primary coder. Scrubs `ANTHROPIC_API_KEY` and never uses `--bare`. |
 | `mcp/` | `codex-review-mcp` — an **async** MCP wrapper around `codex exec` (the reference reviewer adapter). Start→poll so long reviews survive the tool-call timeout; ChatGPT-account safe; surfaces the reviewer's real errors. |
@@ -164,21 +164,25 @@ guarantee it makes: nothing lands on `main` without an independent APPROVE.
 MIT — see [LICENSE](LICENSE).
 
 
-## Host mixed-panel policy (2026-09-15)
+## Host panel policy (updated 2026-12-17)
 
 Invoke `gate.sh` (or the host `~/fanout-review.sh` shim), passing the diff,
 a unique output prefix, context, and repository directory. Its default panel is:
 
-| Author | Correctness (subscription) | Data and UI (OpenRouter) |
+| Author and repo | Correctness | Data and UI |
 | --- | --- | --- |
-| Claude | `codex:gpt-5.6-luna` | `openrouter:google/gemini-3.8-flash` |
-| Codex/GPT | `claude:sonnet` (latest Sonnet; 5.5 as of 2026-09-29) | `openrouter:google/gemini-3.8-flash` |
+| Claude, personal repo (origin owner `curran-gehring`) | `codex:gpt-6.1-sol` | `codex:gpt-6.1-sol` |
+| Claude, any other repo | `codex:gpt-6.1-sol` | `gemini:gemini-4-neon-high` (agy) |
+| Codex/GPT, any repo | `claude:sonnet` | `gemini:gemini-4-neon-high` (agy) |
+
+The owner comes from `repo_dir`'s `origin` remote. A `git archive` extract has
+none, so set `ARL_REPO_OWNER=curran-gehring` when reviewing one for a personal
+repo. A Codex author always keeps the mixed panel, so codex never reviews codex.
 
 Set `ARL_PRIMARY_MODEL=claude` or `codex` explicitly. Otherwise the gate detects
-Codex environment markers and falls back to Claude authorship. Escalate
-Claude-authored correctness with `ARL_CODEX_MODEL=gpt-5.6-sol`; escalate
-Codex-authored correctness with `ARL_CLAUDE_MODEL=claude-opus-5`. Both overrides
-apply to the mixed panel and preserve its Gemini lenses. An explicit `ARL_PANEL`
+Codex environment markers and falls back to Claude authorship. `ARL_CODEX_MODEL`
+(default `gpt-6.1-sol`) sets every codex lens; `ARL_CLAUDE_MODEL=claude-opus-5`
+escalates Codex-authored correctness. Neither changes which lenses run on Gemini. An explicit `ARL_PANEL`
 takes precedence over automatic routing. `ARL_GATE=single` is an explicit
 all-one-model fallback, not the routine review. Every lens must approve;
 missing or malformed verdicts fail, and build/test checks remain independent.
