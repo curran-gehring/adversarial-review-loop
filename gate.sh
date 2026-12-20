@@ -17,11 +17,11 @@
 #                     unreachable Non-food screen
 # Each caught a real shipped bug the other missed. The panel runs both families.
 #
-# Correctness uses the opposite author family on its subscription. Data and UI
-# use Gemini 4 Neon High on Curran's personal Gemini account through agy
-# (Curran 2026-11-30, after agy dropped Gemini 4 Argon and 3.8 Flash). A failed
-# Neon lens retries on agy Gemini 4 Carbon High, then on OpenRouter Gemini; see
-# panel-review.sh.
+# Correctness and UI use the opposite author family on its subscription. Data
+# uses Gemini 4 Neon High on Curran's personal Gemini account through agy
+# (Curran 2026-12-19: Gemini on data only; Neon since 2026-11-30, after agy
+# dropped Gemini 4 Argon and 3.8 Flash). A failed Neon lens retries on agy
+# Gemini 4 Carbon High, then on OpenRouter Gemini; see panel-review.sh.
 #
 # Personal repos get the same panel (Curran 2026-12-19). They ran codex on all
 # three lenses from 2026-12-17 while Gemini was unreliable; back on Gemini, it
@@ -60,7 +60,8 @@ fi
 # on the routine model. An explicit panel remains the highest-priority choice.
 # Whether the caller chose a panel, read before the default below fills it in.
 _arl_panel_given="${ARL_PANEL:+1}"
-default_panel="correctness=$correctness,data=gemini:$ARL_GEMINI_MODEL,ui=gemini:$ARL_GEMINI_MODEL"
+# Gemini reviews data only; ui goes to the correctness reviewer, the family opposite the author (Curran 2026-12-19).
+default_panel="correctness=$correctness,data=gemini:$ARL_GEMINI_MODEL,ui=$correctness"
 
 export ARL_PANEL="${ARL_PANEL:-$default_panel}"
 

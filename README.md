@@ -169,13 +169,14 @@ MIT — see [LICENSE](LICENSE).
 Invoke `gate.sh` (or the host `~/fanout-review.sh` shim), passing the diff,
 a unique output prefix, context, and repository directory. Its default panel is:
 
-| Author and repo | Correctness | Data and UI |
+| Author and repo | Correctness and UI | Data |
 | --- | --- | --- |
 | Claude, any repo | `codex:gpt-6.1-sol` | `gemini:gemini-4-neon-high` (agy) |
 | Codex/GPT, any repo | `claude:sonnet` | `gemini:gemini-4-neon-high` (agy) |
 
 Personal repos ran codex on all three lenses from 2026-12-17 to 2026-12-19, while
-Gemini was unreliable; they use this panel again. A Codex author keeps the mixed
+Gemini was unreliable; they use this panel again. Since 2026-12-19 Gemini reviews
+data only, and ui runs on the correctness reviewer. A Codex author keeps the mixed
 panel too, so codex never reviews codex.
 
 Set `ARL_PRIMARY_MODEL=claude` or `codex` explicitly. Otherwise the gate detects

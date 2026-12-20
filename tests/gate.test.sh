@@ -42,7 +42,7 @@ printf 'diff --git a/x b/x\n' > "$work/d.diff"
 
 run_gate() { : > "$ARL_TEST_CALLS"; env -u ARL_PANEL -u ARL_GATE -u ARL_CLAUDE_MODEL -u ARL_CODEX_MODEL -u ARL_OPENROUTER_MODEL -u ARL_GEMINI_MODEL -u CODEX_SHELL -u CODEX_THREAD_ID -u CODEX_CI HOME="$work/home" ARL_PRIMARY_MODEL=claude "$@" "$sandbox/gate.sh" "$work/d.diff" "$work/out" "ctx"; }
 
-# --- default: Gemini 4 Neon on data and ui (Curran 2026-11-30: agy dropped Argon) ----
+# --- default: Gemini 4 Neon on data only (Curran 2026-12-19); ui on the correctness reviewer ----
 run_gate ARL_DEFAULT_REPO="$work" >/dev/null 2>&1
 calls="$(cat "$ARL_TEST_CALLS")"
 case "$calls" in
@@ -54,13 +54,20 @@ case "$calls" in
   *) bad "default lost the codex correctness lens" ;;
 esac
 case "$calls" in
-  *data=gemini:gemini-4-neon-high,ui=gemini:gemini-4-neon-high*) ok "default runs data and ui on Gemini 4 Neon High" ;;
-  *) bad "default did not put data and ui on Gemini 4 Neon High (got: $calls)" ;;
+  *data=gemini:gemini-4-neon-high,ui=codex:gpt-6.1-sol*) ok "default runs data on Gemini 4 Neon High and ui on codex" ;;
+  *) bad "default did not put data on Gemini and ui on codex (got: $calls)" ;;
 esac
 run_gate ARL_GEMINI_MODEL=gemini-4-hydrogen-high ARL_DEFAULT_REPO="$work" >/dev/null 2>&1
 case "$(cat "$ARL_TEST_CALLS")" in
-  *data=gemini:gemini-4-hydrogen-high,ui=gemini:gemini-4-hydrogen-high*) ok "ARL_GEMINI_MODEL changes the Gemini lenses" ;;
+  *data=gemini:gemini-4-hydrogen-high,ui=codex:gpt-6.1-sol*) ok "ARL_GEMINI_MODEL changes the Gemini lens" ;;
   *) bad "ARL_GEMINI_MODEL was ignored by the default panel" ;;
+esac
+
+# A codex author's ui lens goes to Claude with its correctness lens: codex never reviews codex.
+run_gate ARL_PRIMARY_MODEL=codex ARL_DEFAULT_REPO="$work" >/dev/null 2>&1
+case "$(cat "$ARL_TEST_CALLS")" in
+  *"correctness=claude:sonnet,data=gemini:gemini-4-neon-high,ui=claude:sonnet"*) ok "a codex author's ui lens is Claude's" ;;
+  *) bad "a codex author's ui lens is not Claude's (got: $(cat "$ARL_TEST_CALLS"))" ;;
 esac
 
 # Author routing and escalation must affect the actual mixed panel.
@@ -95,7 +102,7 @@ repo_with_origin() {   # repo_with_origin <dir> <url>
 }
 repo_with_origin "$work/personal-ssh" "git@github.com:curran-gehring/FirstWord.git"
 repo_with_origin "$work/org" "git@github.com:tuckermilling/tucker_bi.git"
-mixed='correctness=codex:gpt-6.1-sol,data=gemini:gemini-4-neon-high,ui=gemini:gemini-4-neon-high'
+mixed='correctness=codex:gpt-6.1-sol,data=gemini:gemini-4-neon-high,ui=codex:gpt-6.1-sol'
 for dir in personal-ssh org; do
   run_gate ARL_DEFAULT_REPO="$work/$dir" >/dev/null 2>&1
   case "$(cat "$ARL_TEST_CALLS")" in
