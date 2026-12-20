@@ -164,20 +164,19 @@ guarantee it makes: nothing lands on `main` without an independent APPROVE.
 MIT — see [LICENSE](LICENSE).
 
 
-## Host panel policy (updated 2026-12-17)
+## Host panel policy (updated 2026-12-19)
 
 Invoke `gate.sh` (or the host `~/fanout-review.sh` shim), passing the diff,
 a unique output prefix, context, and repository directory. Its default panel is:
 
 | Author and repo | Correctness | Data and UI |
 | --- | --- | --- |
-| Claude, personal repo (origin owner `curran-gehring`) | `codex:gpt-6.1-sol` | `codex:gpt-6.1-sol` |
-| Claude, any other repo | `codex:gpt-6.1-sol` | `gemini:gemini-4-neon-high` (agy) |
+| Claude, any repo | `codex:gpt-6.1-sol` | `gemini:gemini-4-neon-high` (agy) |
 | Codex/GPT, any repo | `claude:sonnet` | `gemini:gemini-4-neon-high` (agy) |
 
-The owner comes from `repo_dir`'s `origin` remote. A `git archive` extract has
-none, so set `ARL_REPO_OWNER=curran-gehring` when reviewing one for a personal
-repo. A Codex author always keeps the mixed panel, so codex never reviews codex.
+Personal repos ran codex on all three lenses from 2026-12-17 to 2026-12-19, while
+Gemini was unreliable; they use this panel again. A Codex author keeps the mixed
+panel too, so codex never reviews codex.
 
 Set `ARL_PRIMARY_MODEL=claude` or `codex` explicitly. Otherwise the gate detects
 Codex environment markers and falls back to Claude authorship. `ARL_CODEX_MODEL`

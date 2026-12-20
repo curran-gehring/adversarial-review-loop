@@ -23,8 +23,9 @@
 # Neon lens retries on agy Gemini 4 Carbon High, then on OpenRouter Gemini; see
 # panel-review.sh.
 #
-# Personal repos are the exception: codex on all three lenses (Curran
-# 2026-12-17); see the default_panel block below.
+# Personal repos get the same panel (Curran 2026-12-19). They ran codex on all
+# three lenses from 2026-12-17 while Gemini was unreliable; back on Gemini, it
+# caught two defects in its first review that three codex lenses had approved.
 set -u
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -61,18 +62,6 @@ fi
 _arl_panel_given="${ARL_PANEL:+1}"
 default_panel="correctness=$correctness,data=gemini:$ARL_GEMINI_MODEL,ui=gemini:$ARL_GEMINI_MODEL"
 
-# Personal repos (origin owned by curran-gehring) are reviewed by codex on all
-# three lenses (Curran 2026-12-17); the org's repos keep the mixed panel. A git
-# archive extract has no origin, so its caller names the owner in ARL_REPO_OWNER.
-# A codex author keeps the mixed panel: codex reviewing codex is the blind spot.
-repo_owner() {
-  if [ -n "${ARL_REPO_OWNER:-}" ]; then printf '%s' "$ARL_REPO_OWNER"; return; fi
-  url="$(git -C "$REPO" remote get-url origin 2>/dev/null)" || return 0
-  printf '%s' "$url" | sed -E 's#^.*github\.com[:/]+##; s#/.*$##'
-}
-if [ "$primary" = claude ] && [ "$(repo_owner)" = curran-gehring ]; then
-  default_panel="correctness=codex:$ARL_CODEX_MODEL,data=codex:$ARL_CODEX_MODEL,ui=codex:$ARL_CODEX_MODEL"
-fi
 export ARL_PANEL="${ARL_PANEL:-$default_panel}"
 
 
