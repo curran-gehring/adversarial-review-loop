@@ -42,7 +42,7 @@ printf 'diff --git a/x b/x\n' > "$work/d.diff"
 
 run_gate() { : > "$ARL_TEST_CALLS"; env -u ARL_PANEL -u ARL_GATE -u ARL_CLAUDE_MODEL -u ARL_CODEX_MODEL -u ARL_OPENROUTER_MODEL -u ARL_GEMINI_MODEL -u CODEX_SHELL -u CODEX_THREAD_ID -u CODEX_CI HOME="$work/home" ARL_PRIMARY_MODEL=claude "$@" "$sandbox/gate.sh" "$work/d.diff" "$work/out" "ctx"; }
 
-# --- default: Gemini 4 Neon on data only (Curran 2026-12-19); ui on the correctness reviewer ----
+# --- default: all three lenses on the family opposite the author (Curran 2026-12-23: agy's quota is too small) ----
 run_gate ARL_DEFAULT_REPO="$work" >/dev/null 2>&1
 calls="$(cat "$ARL_TEST_CALLS")"
 case "$calls" in
@@ -54,20 +54,19 @@ case "$calls" in
   *) bad "default lost the codex correctness lens" ;;
 esac
 case "$calls" in
-  *data=gemini:gemini-4-neon-high,ui=codex:gpt-6.1-sol*) ok "default runs data on Gemini 4 Neon High and ui on codex" ;;
-  *) bad "default did not put data on Gemini and ui on codex (got: $calls)" ;;
+  *data=codex:gpt-6.1-sol,ui=codex:gpt-6.1-sol*) ok "default runs data and ui on codex" ;;
+  *) bad "default did not put data and ui on codex (got: $calls)" ;;
 esac
-run_gate ARL_GEMINI_MODEL=gemini-4-hydrogen-high ARL_DEFAULT_REPO="$work" >/dev/null 2>&1
-case "$(cat "$ARL_TEST_CALLS")" in
-  *data=gemini:gemini-4-hydrogen-high,ui=codex:gpt-6.1-sol*) ok "ARL_GEMINI_MODEL changes the Gemini lens" ;;
-  *) bad "ARL_GEMINI_MODEL was ignored by the default panel" ;;
+case "$calls" in
+  *gemini*) bad "the default panel still names Gemini (got: $calls)" ;;
+  *) ok "the default panel does not spend agy quota" ;;
 esac
 
-# A codex author's ui lens goes to Claude with its correctness lens: codex never reviews codex.
+# A codex author's lenses all go to Claude: codex never reviews codex.
 run_gate ARL_PRIMARY_MODEL=codex ARL_DEFAULT_REPO="$work" >/dev/null 2>&1
 case "$(cat "$ARL_TEST_CALLS")" in
-  *"correctness=claude:sonnet,data=gemini:gemini-4-neon-high,ui=claude:sonnet"*) ok "a codex author's ui lens is Claude's" ;;
-  *) bad "a codex author's ui lens is not Claude's (got: $(cat "$ARL_TEST_CALLS"))" ;;
+  *"correctness=claude:sonnet,data=claude:sonnet,ui=claude:sonnet"*) ok "a codex author's lenses are all Claude's" ;;
+  *) bad "a codex author's lenses are not all Claude's (got: $(cat "$ARL_TEST_CALLS"))" ;;
 esac
 
 # Author routing and escalation must affect the actual mixed panel.
@@ -83,42 +82,38 @@ for spec in \
 done
 run_gate ARL_PRIMARY_MODEL=codex ARL_CLAUDE_MODEL=claude-opus-5 >/dev/null 2>&1
 case "$(cat "$ARL_TEST_CALLS")" in
-  *correctness=claude:claude-opus-5,data=gemini:*) ok "Codex escalation uses Opus on correctness" ;;
+  *correctness=claude:claude-opus-5,data=claude:claude-opus-5,ui=claude:claude-opus-5*) ok "Codex escalation uses Opus" ;;
   *) bad "Codex escalation ignored" ;;
 esac
 run_gate CODEX_THREAD_ID=test ARL_PRIMARY_MODEL=claude ARL_CODEX_MODEL=gpt-5.6-sol ARL_DEFAULT_REPO="$work" >/dev/null 2>&1
 case "$(cat "$ARL_TEST_CALLS")" in
-  *correctness=codex:gpt-5.6-sol,data=gemini:*) ok "explicit Claude author overrides detection and escalation uses Sol" ;;
+  *correctness=codex:gpt-5.6-sol,data=codex:gpt-5.6-sol,*) ok "explicit Claude author overrides detection and escalation uses Sol" ;;
   *) bad "Claude escalation ignored" ;;
 esac
 
-# --- personal repos: the same two-family panel as the org's (Curran 2026-12-19) --
-# Personal repos ran codex on all three lenses from 2026-12-17 to 2026-12-19,
-# while Gemini was unreliable. Gemini works again, and on its first run back it
-# caught two defects that three codex lenses had approved, so every repo now gets
-# codex on correctness and Gemini on data and UI.
+# --- personal repos get the same panel as the org's --
 repo_with_origin() {   # repo_with_origin <dir> <url>
   mkdir -p "$1" && git -C "$1" init -q && git -C "$1" remote add origin "$2"
 }
 repo_with_origin "$work/personal-ssh" "git@github.com:curran-gehring/FirstWord.git"
 repo_with_origin "$work/org" "git@github.com:tuckermilling/tucker_bi.git"
-mixed='correctness=codex:gpt-6.1-sol,data=gemini:gemini-4-neon-high,ui=codex:gpt-6.1-sol'
+default_codex='correctness=codex:gpt-6.1-sol,data=codex:gpt-6.1-sol,ui=codex:gpt-6.1-sol'
 for dir in personal-ssh org; do
   run_gate ARL_DEFAULT_REPO="$work/$dir" >/dev/null 2>&1
   case "$(cat "$ARL_TEST_CALLS")" in
-    panel-review.sh*"panel=$mixed|"*) ok "$dir runs the mixed panel" ;;
-    *) bad "$dir did not get the mixed panel (got: $(cat "$ARL_TEST_CALLS"))" ;;
+    panel-review.sh*"panel=$default_codex|"*) ok "$dir runs the default panel" ;;
+    *) bad "$dir did not get the default panel (got: $(cat "$ARL_TEST_CALLS"))" ;;
   esac
 done
 run_gate ARL_DEFAULT_REPO="$work" ARL_REPO_OWNER=curran-gehring >/dev/null 2>&1
 case "$(cat "$ARL_TEST_CALLS")" in
-  *"panel=$mixed|"*) ok "a personal owner named for an archive extract keeps the mixed panel" ;;
+  *"panel=$default_codex|"*) ok "a personal owner named for an archive extract keeps the default panel" ;;
   *) bad "ARL_REPO_OWNER=curran-gehring changed the panel" ;;
 esac
 # A codex author still gets a Claude correctness lens: codex reviewing codex is the blind spot.
 run_gate ARL_PRIMARY_MODEL=codex ARL_DEFAULT_REPO="$work/personal-ssh" >/dev/null 2>&1
 case "$(cat "$ARL_TEST_CALLS")" in
-  *correctness=claude:sonnet,data=gemini:*) ok "a codex author on a personal repo keeps the mixed panel" ;;
+  *correctness=claude:sonnet,data=claude:sonnet,*) ok "a codex author on a personal repo is reviewed by Claude" ;;
   *) bad "a codex author on a personal repo was reviewed by codex alone" ;;
 esac
 # The escape hatches still win.

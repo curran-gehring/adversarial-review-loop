@@ -19,7 +19,7 @@ paths: lenses.sh gate.sh panel-review.sh review-gate.sh *fanout-review.sh
 ## Panel and backends
 paths: gate.sh panel-review.sh gemini-fanout-review.sh openrouter-fanout-review.sh claude-fanout-review.sh lenses.sh
 
-- One model on all three lenses ships real bugs (the 12-case bake-off). Defaults and fallbacks keep two families; `ARL_GATE=single` picks the family opposite the author and is not "always codex".
+- No lens runs on the author's model family by default. The default panel puts all three lenses on the family opposite the author (Curran 2026-12-23: agy's quota is too small for a Gemini lens), and `ARL_GATE=single` does the same; neither is "always codex". One model shares its blind spots across lenses, so keep the numbered checks in `ARL_LENS_DATA` and `ARL_LENS_UI`: they are the defects Gemini caught and Codex approved (`docs/gemini-blind-spots.md`).
 - The OpenRouter fallback reruns a lens only when it produced no review (no `VERDICT`, or an infra-failure REJECT the gemini runner wrote). A REJECT a reviewer actually wrote stands. Keep the fallback's regex in step with the exact REJECT strings `gemini-fanout-review.sh` emits.
 - agy runs from an empty per-lens directory with no tool permissions, and the prompt says it has no tools. Started inside the repo it ran the tests, print mode denied them, and the turn ended with no review.
 - Keep both load-bearing clauses of `ARL_LENS_RULES` ("state briefly what you checked"; the no-compile-claim clause). The `claude` backend runs `env -u ANTHROPIC_API_KEY` and never `--bare`. Inlined file paths come from the rest of each `+++ b/` line, not `awk $2`, which drops paths with spaces.

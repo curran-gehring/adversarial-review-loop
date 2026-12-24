@@ -8,24 +8,24 @@
 # machines run the same gate; the ONLY per-host difference is the default
 # repo_dir, supplied as ARL_DEFAULT_REPO by a thin shim.
 #
-# DEFAULT GATE = MIXED PANEL (switched 2026-09-08, from the 12-case bake-off over
-# real Rendition history). One model on all three lenses ships real bugs, because
-# the lenses share that model's blind spots:
+# DEFAULT GATE = the family opposite the author on all three lenses (Curran
+# 2026-12-23). Gemini reviewed data, and before that ui, from 2026-09-08. agy's
+# quota is too small to keep it there: it ran out on 2026-12-11, 12-16 to 12-18
+# and 12-23, and Carbon shares the same account quota. Gemini did catch bugs
+# Codex approved, so what it was best at is now written into the data and ui
+# briefs in lenses.sh. docs/gemini-blind-spots.md has the study and the replay.
+#
+# The 2026-09-08 bake-off (12 cases from real Rendition history) is why one
+# model on every lens is a trade-off and not free:
 #   gpt-5.6-luna      8/8 caught, 1/4 false-pos, 29m — MISSED the @ObservationIgnored
 #                     subscription bug (rejected that diff for an unrelated reason)
 #   gemini-3.8-flash  7/8 caught, 0/4 false-pos,  8m — found it, but MISSED the
 #                     unreachable Non-food screen
-# Each caught a real shipped bug the other missed. The panel runs both families.
-#
-# Correctness and UI use the opposite author family on its subscription. Data
-# uses Gemini 4 Neon High on Curran's personal Gemini account through agy
-# (Curran 2026-12-19: Gemini on data only; Neon since 2026-11-30, after agy
-# dropped Gemini 4 Argon and 3.8 Flash). A failed Neon lens retries on agy
-# Gemini 4 Carbon High, then on OpenRouter Gemini; see panel-review.sh.
-#
-# Personal repos get the same panel (Curran 2026-12-19). They ran codex on all
-# three lenses from 2026-12-17 while Gemini was unreliable; back on Gemini, it
-# caught two defects in its first review that three codex lenses had approved.
+# Each caught a real shipped bug the other missed. For a change worth a second
+# family, put one lens on Gemini by hand:
+#   ARL_PANEL=correctness=codex:gpt-6.1-sol,data=gemini:gemini-4-neon-high,ui=codex:gpt-6.1-sol
+# A failed Neon lens retries on agy Carbon, then on OpenRouter Gemini; see
+# panel-review.sh. Personal and org repos get the same panel.
 set -u
 
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -38,7 +38,6 @@ REPO="${4:-${ARL_DEFAULT_REPO:-$PWD}}"
 export ARL_CODEX_MODEL="${ARL_CODEX_MODEL:-gpt-6.1-sol}"  # Curran 2026-11-10 (was gpt-5.6-luna)
 export ARL_CLAUDE_MODEL="${ARL_CLAUDE_MODEL:-sonnet}"  # alias = latest Sonnet
 export ARL_OPENROUTER_MODEL="${ARL_OPENROUTER_MODEL:-google/gemini-3.8-flash}"
-export ARL_GEMINI_MODEL="${ARL_GEMINI_MODEL:-gemini-4-neon-high}"
 
 # Match the single-model runner's author detection, with explicit author first.
 case "${ARL_PRIMARY_MODEL:-}" in
@@ -52,16 +51,15 @@ case "${ARL_PRIMARY_MODEL:-}" in
     fi ;;
 esac
 if [ "$primary" = codex ]; then
-  correctness="claude:$ARL_CLAUDE_MODEL"
+  reviewer="claude:$ARL_CLAUDE_MODEL"
 else
-  correctness="codex:$ARL_CODEX_MODEL"
+  reviewer="codex:$ARL_CODEX_MODEL"
 fi
 # Model overrides now affect the panel too, so escalation cannot silently stay
 # on the routine model. An explicit panel remains the highest-priority choice.
 # Whether the caller chose a panel, read before the default below fills it in.
 _arl_panel_given="${ARL_PANEL:+1}"
-# Gemini reviews data only; ui goes to the correctness reviewer, the family opposite the author (Curran 2026-12-19).
-default_panel="correctness=$correctness,data=gemini:$ARL_GEMINI_MODEL,ui=$correctness"
+default_panel="correctness=$reviewer,data=$reviewer,ui=$reviewer"
 
 export ARL_PANEL="${ARL_PANEL:-$default_panel}"
 
@@ -71,8 +69,7 @@ export ARL_PANEL="${ARL_PANEL:-$default_panel}"
 #                       family from whoever is writing the code: fanout-review.sh
 #                       sends a Claude author to codex and a codex author to
 #                       Claude. It is not "always codex" — that would hand the
-#                       review to the same family that wrote the diff, which is
-#                       the single-model blind spot the panel exists to avoid.
+#                       review to the same family that wrote the diff.
 #                       Set ARL_FORCE_CODEX_FANOUT=1 to pin codex regardless.
 #   ARL_GATE=nocodex -> codex-free panel (see below)
 #   ARL_PANEL=...    -> reassign lenses, e.g. escalate one to x-ai/grok-4.6
