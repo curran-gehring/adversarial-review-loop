@@ -268,10 +268,12 @@ use the `data` and `ui` briefs, which `c87f10f` did not change.
   as "a small gap the README acknowledges", and it missed the expiry timer in both runs.
 - **The rule costs approved heads.** On correctness, Sonnet with the rule rejects
   approved heads as often as Codex: 9 of 12 runs. On the `data` and `ui` lenses it
-  rejects 9 of 12, against 2 or 3 for either model without it. Most of the extra
-  rejections are weaknesses that were there before the change, such as a reload with no
-  sequence guard or a scanner status inferred from silence. The rule makes those block
-  on purpose ("older than this change").
+  rejects 9 of 12, against 2 or 3 for either model without it. Each of these rejections
+  leads with code the change added, such as a scanner banner that says "ready" with no
+  scan, Print removed from checked-out baskets, or a report shortcut that silently
+  disappears when its load fails. About one in four also bundles an older weakness,
+  such as a reload with no sequence guard. (A first reading of the Opus notes called most
+  of them older weaknesses. The arm B2 check below corrected that.)
 - **Counting notes mechanically (D) does less than asking for it.** It catches 11 of 18
   and 7 of 16, because Opus never mentions many of the target bugs at all. It still
   rejects 8 and 10 of 12 approved-head runs, because almost every review notes something
@@ -294,6 +296,88 @@ now take from Codex. Two things are untested:
 Wall time was 73 minutes for 174 runs, 3 at a time: 58 per arm. Median run time was
 61 s for Opus, 66 s for Opus with the rule, and 82 s for Sonnet with the rule, which
 wrote longer reviews. Arm D needed no runs. It took about 20 minutes of reading.
+
+### Arm B2: block only what the change introduces
+
+Curran then tested a narrower rule, in case "older than this change" was what drove the
+approved-head rejections. Arm B2 is Sonnet on the `c87f10f` briefs with this rule
+appended to the rules text instead:
+
+> Any finding that matches one of your brief's numbered checks and that this change
+> introduces or makes reachable is blocking, even when you judge it unlikely, latent or
+> documented elsewhere. A weakness that was already reachable before this change is a
+> note.
+
+It used the same cases and harness, with two runs each: 58 runs in 30 minutes, 3 at a
+time.
+
+| Arm | Codex-only caught (18) | ...note only | Gemini-only caught (16) | ...note only | Approved heads rejected, correctness (12) | ...own lens (12) |
+| --- | --- | --- | --- | --- | --- | --- |
+| B. Sonnet, notes block | 15 | 2 | 14 | 0 | 9 | 9 |
+| B2. Sonnet, change-introduced only | 10 | 4 | 12 | 2 | 8 | 10 |
+
+- **The narrower rule gives back catches without saving rejections.** B2 lost 5
+  Codex-only catches and 2 Gemini-only catches, and rejected approved heads 18 times
+  against B's 18. The lost catches are the ones the clause invites Sonnet to excuse. In
+  one run it called the launch race "already possible" before the change, which added a
+  second launcher. Twice it said the deferred-remainder case "needs" an unusual caller.
+  Once the withdrawn-confirmation microphone leak was only a question, and in both runs
+  it missed the expiry timer.
+- **The approved-head rejections that remain are change-introduced.** All 18 lead with
+  code the change added:
+  - `c141`: a session-wide popup stack and keypad token that the change adds, shared
+    across tabs and reloads (3 runs).
+  - `c845`: the new PDF tab that iframes a multi-page PDF, which phones show as one page
+    (2 runs).
+  - `c863`: a new refresh-key reload that drops an open order's edits and errors
+    mid-save, and a new ETA field that saves a half-typed date as "no ETA" (3 runs).
+  - `c901`: an entry mode that carries over to the next lot, a Refresh button hidden in
+    the new no-sync state, and a new blank-count confirmation titled "Save 0 lb" when it
+    saves more (4 runs).
+  - `c902`: the new scanner banner that says "ready" with no scan, and Print removed from
+    checked-out baskets (4 runs).
+  - `c926`: the new report shortcuts, which vanish without a message when their load
+    fails (2 runs).
+
+  Two of the 18 also carry an older weakness alongside: a reload with no sequence guard,
+  and a delete that does not recheck the basket's state. Several, the scanner banner and
+  the removed Print above all, look like real defects that the original four-lens panel
+  approved. These heads are approved, not clean.
+
+**Recommendation: B, not B2.** The narrower rule does not buy fewer rejections. It only
+gives Sonnet back the excuse it used before. Much of the price of B is findings that
+look real.
+
+### Appending the rule only for Claude
+
+The rule should reach Claude and nothing else. Its text should live once, in
+`lenses.sh`, as the briefs do:
+
+1. **`lenses.sh`:** add `ARL_LENS_RULES_CLAUDE` with arm B's wording. List it in the
+   `Exposes:` header. Leave `ARL_LENS_RULES` unchanged, so the codex, openrouter and
+   gemini backends never see the rule.
+2. **`claude-fanout-review.sh`:** build its rules as
+   `RULES="$ARL_LENS_RULES $ARL_LENS_RULES_CLAUDE"`. **`panel-review.sh` needs no
+   change.** It already sends every `claude:` lens to that script, so `gate.sh`'s default
+   panel for a Codex author picks up the rule, and so does any `ARL_PANEL` that names
+   `claude:`. In `tests/panel.test.sh`, add a stubbed `claude` and `codex` that capture
+   their stdin. Assert that the claude prompt carries the rule and the codex prompt does
+   not.
+3. **The hosted gate, `macmini-agent/review-lenses.mjs`:**
+   - Add `['claudeRules', 'ARL_LENS_RULES_CLAUDE']` to `BRIEF_VARS`, and fail loudly if
+     it is empty.
+   - Have `loadLensBriefs` return rules per runner kind:
+     `{ codex: base + RULES_SUFFIX, claude: base + ' ' + claudeRules + RULES_SUFFIX }`.
+   - **Keep `RULES_SUFFIX` as it is.** It is family-neutral harness text, and putting the
+     rule there would split the text between two repos.
+4. **The hosted gate, `review-runner.mjs`:**
+   - Build the prompts after `reviewerKind(entry.requester)`, and pass
+     `lenses.rules[kind]`.
+   - Relax the `lenses.rules` type check to accept that object.
+   - The codex-to-OpenRouter fallback runs a GPT model, so it keeps the codex rules.
+   - In tests, assert that a review requested by `alex` sends Claude the rule, and one
+     requested by `curran` sends Codex none.
+   - This is in tucker_bi, so it needs an issue and a PR there.
 
 ## Caveats
 
