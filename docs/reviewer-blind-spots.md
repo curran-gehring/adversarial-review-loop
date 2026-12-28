@@ -223,6 +223,78 @@ they are too unlikely to block on. A structural remedy is outside this study: fo
 example, sending Claude's notes back to the author, or keeping a Codex correctness lens
 on Codex-authored diffs that touch async UI or locking code.
 
+## Closing the Claude gap: Opus, and blocking on checked notes
+
+Curran chose to test two fixes for Claude reviewing Codex's code before deciding. A
+second replay, run on 2026-12-28 with the briefs from `c87f10f` and the same harness as
+above, tried them on:
+
+- the 9 Codex-only correctness cases,
+- the 8 Gemini-only cases, each on its own `data` or `ui` lens,
+- the 6 approved heads, on the correctness lens and on their own lens.
+
+Each case ran twice per arm:
+
+- **A.** Claude Opus (`--model opus`, which resolved to `claude-opus-5-6`), briefs
+  unchanged.
+- **B.** Claude Sonnet with this rule appended to the rules text, not to the briefs:
+  "Any finding that matches one of your brief's numbered checks is blocking, even when
+  you judge it unlikely, latent, documented elsewhere or older than this change. Only
+  findings outside those checks may be notes."
+- **C.** Claude Opus with the same rule.
+- **D.** No new runs. Arm A's reviews are rescored so that an approval counts as a
+  REJECT when its notes name a defect that matches a numbered check, judged by reading.
+  A target bug counts as caught if a review names it anywhere.
+
+The Sonnet and Codex rows repeat the results above. Their Gemini-case and own-lens rows
+use the `data` and `ui` briefs, which `c87f10f` did not change.
+
+| Arm | Codex-only caught (18) | ...note only | Gemini-only caught (16) | ...note only | Approved heads rejected, correctness (12) | ...own lens (12) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Sonnet | 4 | 2 | 6 | 2 | 1 | 3 |
+| A. Opus | 4 | 7 | 6 | 1 | 2 | 3 |
+| B. Sonnet, notes block | 15 | 2 | 14 | 0 | 9 | 9 |
+| C. Opus, notes block | 9 | 3 | 11 | 0 | 8 | 10 |
+| D. Opus, notes counted | 11 | - | 7 | - | 8 | 10 |
+| Codex | 15 | 0 | 10 | 0 | 9 | 2 |
+
+- **Opus alone changes nothing.** It caught the same 4 of 18 as Sonnet. It also named
+  7 more as notes ("documented", "no ordinary trigger", "minor gap").
+- **The rule closes the gap for Sonnet.** With the rule, Sonnet caught 15 of 18
+  Codex-only runs, as many as Codex. It caught 14 of 16 Gemini-only runs, more than
+  Codex's 10. Twice it still listed a target as a non-blocking note despite the rule.
+  It still misread the scoped style once.
+- **Opus with the rule does worse than Sonnet with it.** It kept filing the launch race
+  as "a small gap the README acknowledges", and it missed the expiry timer in both runs.
+- **The rule costs approved heads.** On correctness, Sonnet with the rule rejects
+  approved heads as often as Codex: 9 of 12 runs. On the `data` and `ui` lenses it
+  rejects 9 of 12, against 2 or 3 for either model without it. Most of the extra
+  rejections are weaknesses that were there before the change, such as a reload with no
+  sequence guard or a scanner status inferred from silence. The rule makes those block
+  on purpose ("older than this change").
+- **Counting notes mechanically (D) does less than asking for it.** It catches 11 of 18
+  and 7 of 16, because Opus never mentions many of the target bugs at all. It still
+  rejects 8 and 10 of 12 approved-head runs, because almost every review notes something
+  that fits a check.
+
+**Recommendation: arm B.** Keep Sonnet as the Claude reviewer and append the rule to the
+rules text when Claude is the reviewer. It is the only arm that matches Codex on the
+bugs Codex catches. It is also the best of all six on the Gemini cases. Accept that
+Codex-authored PRs will take more review rounds, about as many as Claude-authored PRs
+now take from Codex. Two things are untested:
+
+- **Codex with the rule.** The rule is worded family-neutrally, but Codex already blocks
+  on nearly every check it names. Adding it to Codex's prompt could push Codex's 2 of 12
+  own-lens rejections toward Sonnet's 9. Apply it only to Claude reviewers until a Codex
+  replay says otherwise.
+- **Dropping "or older than this change".** That phrase drives most of the extra
+  approved-head rejections. A version without it would probably keep most of the catches
+  and fewer of the rejections, but it has not been run.
+
+Wall time was 73 minutes for 174 runs, 3 at a time: 58 per arm. Median run time was
+61 s for Opus, 66 s for Opus with the rule, and 82 s for Sonnet with the rule, which
+wrote longer reviews. Arm D needed no runs. It took about 20 minutes of reading.
+
 ## Caveats
 
 - The checks were written from the same reviews they were tested on, and the sample is
