@@ -241,5 +241,31 @@ printf 'old\n' > "${out12}.correctness.codex.log"
 ARL_PANEL="$codex_panel" bash "$panel" "$work/d.diff" "$out12" "ctx" "$repo" >/dev/null 2>&1
 [ -e "${out12}.correctness.codex.log" ] && bad "a stale .codex.log survived a clean run" || ok "a stale .codex.log is cleared"
 
+# --- the notes-block rule reaches Claude reviewers only ---------------------
+# docs/reviewer-blind-spots.md: Claude saw most of what Codex caught and filed
+# it as a note. ARL_LENS_RULES_CLAUDE makes a finding that matches a numbered
+# check blocking. Codex already blocks on those, so its prompt must not change.
+claude_rule_marker="Only findings outside those checks may be notes."
+cat > "$stubdir/claude" <<'STUB'
+#!/usr/bin/env bash
+printf 'claude %s\n' "$*" >> "$ARL_STUB_CALLS"
+cat >> "$ARL_STUB_CLAUDE_IN"
+printf 'claude reviewed\nVERDICT: APPROVE\n'
+STUB
+chmod +x "$stubdir/claude"
+: > "$ARL_STUB_CALLS"; out13="$work/clauderule"
+export ARL_STUB_CLAUDE_IN="$work/claude-stdin.txt"; : > "$ARL_STUB_CLAUDE_IN"
+mkdir -p "$work/home"
+HOME="$work/home" ARL_PANEL="correctness=claude:sonnet,data=codex:gpt-6.1-sol,ui=claude:sonnet" \
+  bash "$panel" "$work/d.diff" "$out13" "ctx" "$repo" >/dev/null 2>&1
+n=$(grep -c '^claude ' "$ARL_STUB_CALLS" 2>/dev/null); n=${n:-0}
+[ "$n" -eq 2 ] && ok "two lenses ran on claude" || bad "expected 2 claude calls, got $n"
+k=$(grep -cF "$claude_rule_marker" "$ARL_STUB_CLAUDE_IN" 2>/dev/null); k=${k:-0}
+[ "$k" -eq 2 ] && ok "every claude prompt carries the notes-block rule" || bad "notes-block rule in $k of 2 claude prompts"
+grep -q '^codex ' "$ARL_STUB_CALLS" && ok "one lens ran on codex" || bad "the codex lens did not run"
+grep -qF "$claude_rule_marker" "$ARL_STUB_CALLS" && bad "the codex prompt carries the Claude-only rule" || ok "the codex prompt has no notes-block rule"
+( . "$here/../lenses.sh"; case "$ARL_LENS_RULES" in *"$claude_rule_marker"*) exit 1 ;; esac ) \
+  && ok "ARL_LENS_RULES itself does not carry the rule" || bad "ARL_LENS_RULES carries the Claude-only rule"
+
 printf '\n'
 [ "$fails" -eq 0 ] && { echo "panel: ALL PASS"; exit 0; } || { echo "panel: $fails FAILURE(S)"; exit 1; }
