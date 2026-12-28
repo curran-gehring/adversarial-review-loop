@@ -73,7 +73,8 @@ fi
 C="$ARL_LENS_CORRECTNESS"
 D="$ARL_LENS_DATA"
 U="$ARL_LENS_UI"
-RULES="$ARL_LENS_RULES"
+# Claude reviewers also get the notes-block rule; see ARL_LENS_RULES_CLAUDE in lenses.sh.
+RULES="$ARL_LENS_RULES $ARL_LENS_RULES_CLAUDE"
 
 run() {
   local name="$1" lens="$2" rc=0 tmo=""

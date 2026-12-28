@@ -223,6 +223,166 @@ they are too unlikely to block on. A structural remedy is outside this study: fo
 example, sending Claude's notes back to the author, or keeping a Codex correctness lens
 on Codex-authored diffs that touch async UI or locking code.
 
+## Closing the Claude gap: Opus, and blocking on checked notes
+
+Curran chose to test two fixes for Claude reviewing Codex's code before deciding. A
+second replay, run on 2026-12-28 with the briefs from `c87f10f` and the same harness as
+above, tried them on:
+
+- the 9 Codex-only correctness cases,
+- the 8 Gemini-only cases, each on its own `data` or `ui` lens,
+- the 6 approved heads, on the correctness lens and on their own lens.
+
+Each case ran twice per arm:
+
+- **A.** Claude Opus (`--model opus`, which resolved to `claude-opus-5-6`), briefs
+  unchanged.
+- **B.** Claude Sonnet with this rule appended to the rules text, not to the briefs:
+  "Any finding that matches one of your brief's numbered checks is blocking, even when
+  you judge it unlikely, latent, documented elsewhere or older than this change. Only
+  findings outside those checks may be notes."
+- **C.** Claude Opus with the same rule.
+- **D.** No new runs. Arm A's reviews are rescored so that an approval counts as a
+  REJECT when its notes name a defect that matches a numbered check, judged by reading.
+  A target bug counts as caught if a review names it anywhere.
+
+The Sonnet and Codex rows repeat the results above. Their Gemini-case and own-lens rows
+use the `data` and `ui` briefs, which `c87f10f` did not change.
+
+| Arm | Codex-only caught (18) | ...note only | Gemini-only caught (16) | ...note only | Approved heads rejected, correctness (12) | ...own lens (12) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Sonnet | 4 | 2 | 6 | 2 | 1 | 3 |
+| A. Opus | 4 | 7 | 6 | 1 | 2 | 3 |
+| B. Sonnet, notes block | 15 | 2 | 14 | 0 | 9 | 9 |
+| C. Opus, notes block | 9 | 3 | 11 | 0 | 8 | 10 |
+| D. Opus, notes counted | 11 | - | 7 | - | 8 | 10 |
+| Codex | 15 | 0 | 10 | 0 | 9 | 2 |
+
+- **Opus alone changes nothing.** It caught the same 4 of 18 as Sonnet. It also named
+  7 more as notes ("documented", "no ordinary trigger", "minor gap").
+- **The rule closes the gap for Sonnet.** With the rule, Sonnet caught 15 of 18
+  Codex-only runs, as many as Codex. It caught 14 of 16 Gemini-only runs, more than
+  Codex's 10. Twice it still listed a target as a non-blocking note despite the rule.
+  It still misread the scoped style once.
+- **Opus with the rule does worse than Sonnet with it.** It kept filing the launch race
+  as "a small gap the README acknowledges", and it missed the expiry timer in both runs.
+- **The rule costs approved heads.** On correctness, Sonnet with the rule rejects
+  approved heads as often as Codex: 9 of 12 runs. On the `data` and `ui` lenses it
+  rejects 9 of 12, against 2 or 3 for either model without it. Each of these rejections
+  leads with code the change added, such as a scanner banner that says "ready" with no
+  scan, Print removed from checked-out baskets, or a report shortcut that silently
+  disappears when its load fails. About one in four also bundles an older weakness,
+  such as a reload with no sequence guard. (A first reading of the Opus notes called most
+  of them older weaknesses. The arm B2 check below corrected that.)
+- **Counting notes mechanically (D) does less than asking for it.** It catches 11 of 18
+  and 7 of 16, because Opus never mentions many of the target bugs at all. It still
+  rejects 8 and 10 of 12 approved-head runs, because almost every review notes something
+  that fits a check.
+
+**Recommendation: arm B.** Keep Sonnet as the Claude reviewer and append the rule to the
+rules text when Claude is the reviewer. It is the only arm that matches Codex on the
+bugs Codex catches. It is also the best of all six on the Gemini cases. Accept that
+Codex-authored PRs will take more review rounds, about as many as Claude-authored PRs
+now take from Codex. Two things are untested:
+
+- **Codex with the rule.** The rule is worded family-neutrally, but Codex already blocks
+  on nearly every check it names. Adding it to Codex's prompt could push Codex's 2 of 12
+  own-lens rejections toward Sonnet's 9. Apply it only to Claude reviewers until a Codex
+  replay says otherwise.
+- **Dropping "or older than this change".** That phrase drives most of the extra
+  approved-head rejections. A version without it would probably keep most of the catches
+  and fewer of the rejections, but it has not been run.
+
+Wall time was 73 minutes for 174 runs, 3 at a time: 58 per arm. Median run time was
+61 s for Opus, 66 s for Opus with the rule, and 82 s for Sonnet with the rule, which
+wrote longer reviews. Arm D needed no runs. It took about 20 minutes of reading.
+
+### Arm B2: block only what the change introduces
+
+Curran then tested a narrower rule, in case "older than this change" was what drove the
+approved-head rejections. Arm B2 is Sonnet on the `c87f10f` briefs with this rule
+appended to the rules text instead:
+
+> Any finding that matches one of your brief's numbered checks and that this change
+> introduces or makes reachable is blocking, even when you judge it unlikely, latent or
+> documented elsewhere. A weakness that was already reachable before this change is a
+> note.
+
+It used the same cases and harness, with two runs each: 58 runs in 30 minutes, 3 at a
+time.
+
+| Arm | Codex-only caught (18) | ...note only | Gemini-only caught (16) | ...note only | Approved heads rejected, correctness (12) | ...own lens (12) |
+| --- | --- | --- | --- | --- | --- | --- |
+| B. Sonnet, notes block | 15 | 2 | 14 | 0 | 9 | 9 |
+| B2. Sonnet, change-introduced only | 10 | 4 | 12 | 2 | 8 | 10 |
+
+- **The narrower rule gives back catches without saving rejections.** B2 lost 5
+  Codex-only catches and 2 Gemini-only catches, and rejected approved heads 18 times
+  against B's 18. The lost catches are the ones the clause invites Sonnet to excuse. In
+  one run it called the launch race "already possible" before the change, which added a
+  second launcher. Twice it said the deferred-remainder case "needs" an unusual caller.
+  Once the withdrawn-confirmation microphone leak was only a question, and in both runs
+  it missed the expiry timer.
+- **The approved-head rejections that remain are change-introduced.** All 18 lead with
+  code the change added:
+  - `c141`: a session-wide popup stack and keypad token that the change adds, shared
+    across tabs and reloads (3 runs).
+  - `c845`: the new PDF tab that iframes a multi-page PDF, which phones show as one page
+    (2 runs).
+  - `c863`: a new refresh-key reload that drops an open order's edits and errors
+    mid-save, and a new ETA field that saves a half-typed date as "no ETA" (3 runs).
+  - `c901`: an entry mode that carries over to the next lot, a Refresh button hidden in
+    the new no-sync state, and a new blank-count confirmation titled "Save 0 lb" when it
+    saves more (4 runs).
+  - `c902`: the new scanner banner that says "ready" with no scan, and Print removed from
+    checked-out baskets (4 runs).
+  - `c926`: the new report shortcuts, which vanish without a message when their load
+    fails (2 runs).
+
+  Two of the 18 also carry an older weakness alongside: a reload with no sequence guard,
+  and a delete that does not recheck the basket's state. Several, the scanner banner and
+  the removed Print above all, look like real defects that the original four-lens panel
+  approved. These heads are approved, not clean.
+
+**Recommendation: B, not B2.** The narrower rule does not buy fewer rejections. It only
+gives Sonnet back the excuse it used before. Much of the price of B is findings that
+look real.
+
+### Appending the rule only for Claude
+
+Curran turned arm B on for Claude reviewers on 2026-12-28. The local gate carries it
+as `ARL_LENS_RULES_CLAUDE`, which `claude-fanout-review.sh` appends. The hosted gate
+change is a separate tucker_bi PR.
+
+The rule should reach Claude and nothing else. Its text should live once, in
+`lenses.sh`, as the briefs do:
+
+1. **`lenses.sh`:** add `ARL_LENS_RULES_CLAUDE` with arm B's wording. List it in the
+   `Exposes:` header. Leave `ARL_LENS_RULES` unchanged, so the codex, openrouter and
+   gemini backends never see the rule.
+2. **`claude-fanout-review.sh`:** build its rules as
+   `RULES="$ARL_LENS_RULES $ARL_LENS_RULES_CLAUDE"`. **`panel-review.sh` needs no
+   change.** It already sends every `claude:` lens to that script, so `gate.sh`'s default
+   panel for a Codex author picks up the rule, and so does any `ARL_PANEL` that names
+   `claude:`. In `tests/panel.test.sh`, add a stubbed `claude` and `codex` that capture
+   their stdin. Assert that the claude prompt carries the rule and the codex prompt does
+   not.
+3. **The hosted gate, `macmini-agent/review-lenses.mjs`:**
+   - Add `['claudeRules', 'ARL_LENS_RULES_CLAUDE']` to `BRIEF_VARS`, and fail loudly if
+     it is empty.
+   - Have `loadLensBriefs` return rules per runner kind:
+     `{ codex: base + RULES_SUFFIX, claude: base + ' ' + claudeRules + RULES_SUFFIX }`.
+   - **Keep `RULES_SUFFIX` as it is.** It is family-neutral harness text, and putting the
+     rule there would split the text between two repos.
+4. **The hosted gate, `review-runner.mjs`:**
+   - Build the prompts after `reviewerKind(entry.requester)`, and pass
+     `lenses.rules[kind]`.
+   - Relax the `lenses.rules` type check to accept that object.
+   - The codex-to-OpenRouter fallback runs a GPT model, so it keeps the codex rules.
+   - In tests, assert that a review requested by `alex` sends Claude the rule, and one
+     requested by `curran` sends Codex none.
+   - This is in tucker_bi, so it needs an issue and a PR there.
+
 ## Caveats
 
 - The checks were written from the same reviews they were tested on, and the sample is
