@@ -177,7 +177,9 @@ a unique output prefix, context, and repository directory. Its default panel is:
 Gemini left the default panel on 2026-12-23 because its agy quota kept running out.
 The numbered checks in the data and ui briefs (`lenses.sh`) are the defects it caught
 and Codex approved; [docs/gemini-blind-spots.md](docs/gemini-blind-spots.md) has the
-study. To add a Gemini lens to one review, name it in `ARL_PANEL`.
+study. The numbered checks in the correctness brief are the defects Codex caught and
+Claude approved, and the reverse; [docs/reviewer-blind-spots.md](docs/reviewer-blind-spots.md)
+has that study. To add a Gemini lens to one review, name it in `ARL_PANEL`.
 
 Set `ARL_PRIMARY_MODEL=claude` or `codex` explicitly. Otherwise the gate detects
 Codex environment markers and falls back to Claude authorship. `ARL_CODEX_MODEL`
