@@ -34,6 +34,11 @@ status="${ARL_STUB_STATUS:-SUCCESS}"
 response="${ARL_STUB_RESPONSE:-reviewed the diff and the inlined files\nVERDICT: APPROVE}"
 ARL_R="$response" ARL_S="$status" "${ARL_STUB_PY:-python3}" -c '
 import json, os
+if not os.environ.get("ARL_STUB_NOINIT"):
+    print(json.dumps({"event": "init", "init": {"tools": ["read_file"], "permission_mode": "request-review"}}))
+if os.environ.get("ARL_STUB_TOOL_STEP"):
+    print(json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE",
+        "tool_name": os.environ["ARL_STUB_TOOL_STEP"], "tool_info": {"parameters": {}}}}))
 print(json.dumps({"event": "result", "result": {
     "status": os.environ["ARL_S"],
     "response": os.environ["ARL_R"].replace("\\n", "\n"),
@@ -335,6 +340,26 @@ for lens in correctness data ui; do
     && ok "${lens} logs a reply holding non-cp1252 characters" \
     || bad "${lens} lost a reply holding non-cp1252 characters"
 done
+# --- 17. agy is confined, and a lens whose agy used a forbidden tool fails ------
+# Every Gemini lens starts agy through agy_run.py: the proven settings, and a
+# watcher that kills agy on a tool outside reading and searching. Such a lens
+# "failed to run", so the panel's fallback treats it like any agy failure.
+: > "$ARL_STUB_ARGV"
+outp="$work/confined"
+run_fanout "$outp" ARL_LENSES=data > /dev/null 2>&1
+grep -q -- '--settings' "$ARL_STUB_ARGV" && grep -q -- '--sandbox' "$ARL_STUB_ARGV" && grep -q -- '--disable-slash-commands' "$ARL_STUB_ARGV" \
+  && ok "agy starts with --settings, --sandbox and --disable-slash-commands" || bad "agy started unconfined: $(cat "$ARL_STUB_ARGV")"
+outp="$work/forbidden"
+run_fanout "$outp" ARL_LENSES=data ARL_STUB_TOOL_STEP=run_command \
+  ARL_STUB_RESPONSE='found nothing\nVERDICT: APPROVE' > /dev/null 2>&1
+grep -qE '^VERDICT: REJECT -- gemini data lens failed to run' "${outp}.data.log" 2>/dev/null \
+  && ok "a lens whose agy ran a forbidden tool failed to run" || bad "forbidden tool: $(tail -c 300 "${outp}.data.log")"
+grep -q 'GEMINI_ALERT' "${outp}.data.log" && ok "the forbidden tool is logged loudly" || bad "no GEMINI_ALERT line"
+outp="$work/noinit"
+run_fanout "$outp" ARL_LENSES=data ARL_STUB_NOINIT=1 > /dev/null 2>&1
+grep -qE '^VERDICT: REJECT -- gemini data lens failed to run' "${outp}.data.log" 2>/dev/null \
+  && ok "a lens with no init event (settings unconfirmed) failed to run" || bad "noinit: $(tail -c 300 "${outp}.data.log")"
+
 printf '\n'
 if [ "$fails" -eq 0 ]; then
   printf 'gemini-fanout: ALL PASS\n'; exit 0

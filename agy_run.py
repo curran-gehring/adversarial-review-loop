@@ -16,7 +16,8 @@ these kills agy and discards the run:
   - a read or search whose path resolves outside the workspace;
   - any other tool that ran (a denied attempt, state ERROR, is only counted);
   - a subagent;
-  - settings that did not take (permission_mode other than request-review);
+  - settings that did not take (permission_mode other than request-review,
+    or no init event to show it);
   - more read and search lookups than the cap.
 
 What this cannot do: stop the first outside read before it happens (it is
@@ -277,7 +278,7 @@ def cmd_run(args):
                     continue
                 if state["lookups"] > args.cap:
                     stop("lookup cap %d passed (%d lookups)" % (args.cap, state["lookups"]))
-            proc.wait()
+            state["exit"] = proc.wait()
             timer.cancel()
     finally:
         try:
@@ -285,6 +286,8 @@ def cmd_run(args):
         except OSError:
             pass
 
+    if state["mode"] is None and not state["violation"] and state["result"] is not None:
+        state["violation"] = "agy sent no init event, so its settings could not be confirmed"
     result = state["result"]
     keys = ("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens")
     usage = result.get("usage") if isinstance(result, dict) else None
@@ -299,6 +302,7 @@ def cmd_run(args):
             lines.append("error=%s" % str(err).replace("\n", " ")[:300])
     if usage:
         lines.append("usage=" + " ".join("%s=%d" % (k, int(usage.get(k) or 0)) for k in keys))
+    lines.append("exit=%s" % state.get("exit", ""))
     lines.append("lookups=%d" % state["lookups"])
     lines.append("denied=%d" % state["denied"])
     if state["denied_tools"]:

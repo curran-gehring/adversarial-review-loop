@@ -145,6 +145,12 @@ run denied
 run noresult
 [ "$(field noresult status)" = NONE ] && ok "no result event reads as status NONE" || bad "noresult: $(cat "$work/noresult.out")"
 
+# A stream with no init event cannot show the settings took.
+{ echo "$result"; } > "$work/noinit.events"
+run noinit
+printf '%s' "$(field noinit violation)" | grep -q 'init' && [ ! -s "$work/noinit.resp" ] \
+  && ok "no init event: the run is discarded" || bad "noinit: $(cat "$work/noinit.out")"
+
 # --- 5. a workspace under a denied folder is refused before agy starts -----------
 mkdir -p "$work/home/.claude/ws2"
 printf '{"event":"user","message":{"content":"x"}}\n' > "$work/msg"

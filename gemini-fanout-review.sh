@@ -71,7 +71,7 @@ arl_clear_logs "$OUT" $ARL_LENSES || exit 2
 
 # Fail fast at the boundary: a missing CLI or diff must not surface as three
 # REJECTs that read like the reviewer found real bugs.
-command -v "$BIN" >/dev/null 2>&1 || {
+BIN_PATH="$(command -v "$BIN" 2>/dev/null)" || {
   echo "gemini-fanout: '$BIN' not found on PATH (install: winget install Google.AntigravityCLI)" >&2; exit 2; }
 arl_require_diff "$DIFF" || exit 2
 
@@ -135,7 +135,6 @@ run() {
   local name="$1" lens="$2"
   local log="${OUT}.${name}.log"
   local msg="$tmp/${name}.ndjson" body="$tmp/${name}.out"
-  local rc=0
 
   # The prompt goes down stdin as a stream-json message, never on argv: `agy -p`
   # takes its prompt as an argument and Windows caps a command line near 32 KB,
@@ -167,41 +166,35 @@ with open(os.environ["ARL_MSG"], "w", encoding="utf-8") as fh:
   local ws="$tmp/workspace-${name}"
   mkdir "$ws" || {
     printf 'VERDICT: REJECT -- gemini %s lens could not create its empty workspace\n' "$name" >> "$log"; return; }
-  ( cd "$ws" && "$BIN" --model "$MODEL" --print-timeout "$TIMEOUT" \
-         --input-format stream-json --output-format stream-json \
-         < "$msg" > "$body" 2>>"$log" ) || rc=$?
-
-  if [ "$rc" -ne 0 ]; then
+  # agy_run.py starts agy confined (the settings proven on agy 1.6.6) and kills
+  # it on any tool beyond reading and searching that workspace. Its status
+  # lines, not agy's exit code, decide: agy can exit 0 on a turn that failed.
+  local resp="$tmp/${name}.resp" parsed violation status rc
+  parsed="$("$PY" "$here/agy_run.py" run --bin "$BIN_PATH" --model "$MODEL" --timeout "$TIMEOUT" \
+      --workspace "$ws" --home "${HOME:-}" --stdin "$msg" --stream "$body" --response "$resp" \
+      2>>"$log")" || parsed="status=NONE"
+  violation="$(printf '%s\n' "$parsed" | sed -n 's/^violation=//p')"
+  status="$(printf '%s\n' "$parsed" | sed -n 's/^status=//p')"
+  printf '%s\n' "$parsed" | sed -n 's/^\(lookups\|denied\|denied_tools\|usage\)=/GEMINI_\1: /p' >> "$log"
+  if [ -n "$violation" ]; then
+    printf 'GEMINI_ALERT: agy was stopped and its review discarded: %s\n' "$violation" >> "$log"
+    printf 'gemini-fanout: ALERT %s lens: %s\n' "$name" "$violation" >&2
+    printf '\nVERDICT: REJECT -- gemini %s lens failed to run (agy watcher: %s)\n' "$name" "$violation" >> "$log"
+    return
+  fi
+  rc="$(printf '%s\n' "$parsed" | sed -n 's/^exit=//p')"
+  if [ -n "$rc" ] && [ "$rc" != 0 ]; then
     head -c 2000 "$body" >> "$log" 2>/dev/null
     printf '\nVERDICT: REJECT -- gemini %s lens failed to run (agy exit %s)\n' "$name" "$rc" >> "$log"
     return
   fi
-
-  # agy can exit 0 on a turn that errored internally, so the result event's
-  # status is the authoritative signal, not $?.
-  ARL_BODY="$body" "$PY" -c '
-import json, os, sys
-result = None
-for line in open(os.environ["ARL_BODY"], encoding="utf-8", errors="replace"):
-    line = line.strip()
-    if not line:
-        continue
-    try:
-        ev = json.loads(line)
-    except ValueError:
-        continue          # progress chatter, not an event we consume
-    if ev.get("event") == "result":
-        result = ev.get("result") or {}
-if result is None:
-    sys.stderr.write("no result event in agy output\n"); sys.exit(1)
-status = result.get("status", "")
-if status != "SUCCESS":
-    sys.stderr.write("agy reported status %s\n" % (status or "<missing>")); sys.exit(1)
-sys.stdout.write(result.get("response") or "")
-' >> "$log" 2>>"$log" || {
+  if [ "$status" != SUCCESS ]; then
+    head -c 2000 "$body" >> "$log" 2>/dev/null
+    printf '\nagy reported status %s\n' "${status:-<missing>}" >> "$log"
     printf '\nVERDICT: REJECT -- gemini %s lens did not return a successful result\n' "$name" >> "$log"
     return
-  }
+  fi
+  cat "$resp" >> "$log"
 
   # Fail closed: a lens that emitted no verdict is a failed review, not a pass.
   grep -qE '^[[:space:]]*VERDICT[[:space:]]*:' "$log" 2>/dev/null \

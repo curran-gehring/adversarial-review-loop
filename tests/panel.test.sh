@@ -142,6 +142,8 @@ cat > "$stubdir/agy" <<'STUB'
 #!/usr/bin/env bash
 cat >/dev/null
 printf 'agy %s %s\n' "$ARL_STUB_AGY" "$*" >> "$ARL_STUB_CALLS"
+# agy opens its stream with an init event; agy_run.py requires it.
+printf '{"event":"init","init":{"tools":["read_file"],"permission_mode":"request-review"}}\n'
 case "$ARL_STUB_AGY" in
   fail)   echo 'boom' >&2; exit 1 ;;
   fail-neon) case " $* " in *neon*) echo 'quota exhausted' >&2; exit 1 ;; esac
