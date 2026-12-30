@@ -46,12 +46,12 @@ cp db/001_init.sql "$d/$n.001" 2>/dev/null
 case "${ARL_STUB_MODE:-ok}" in
   noresult) echo 'Error: quota exhausted for model' >&2; exit "${ARL_STUB_RC:-1}" ;;
 esac
-ARL_R="${ARL_STUB_RESPONSE:-checked the data and ui briefs\nVERDICT: APPROVE}" \
+ARL_STUB_N="$n" ARL_R="${ARL_STUB_RESPONSE:-checked the data and ui briefs\nVERDICT: APPROVE}" \
 ARL_S="${ARL_STUB_STATUS:-SUCCESS}" "$ARL_STUB_PY" -c '
 import json, os
 if os.environ.get("ARL_STUB_INIT", "1") == "1":
     print(json.dumps({"event": "init", "init": {"tools": ["read_file"], "permission_mode": "request-review"}}))
-if os.environ.get("ARL_STUB_TOOL_STEP"):
+if os.environ.get("ARL_STUB_TOOL_STEP") and os.environ.get("ARL_STUB_TOOL_CALL", os.environ["ARL_STUB_N"]) == os.environ["ARL_STUB_N"]:
     print(json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE",
         "tool_name": os.environ["ARL_STUB_TOOL_STEP"],
         "tool_info": {"parameters": {"Path": os.environ.get("ARL_STUB_TOOL_PATH", "db/001_init.sql")}}}}), flush=True)
@@ -248,6 +248,18 @@ printf '%s' "$st" | grep -q '^GEMINI_SIDECAR: DID-NOT-RUN -- Gemini reviewer did
   && ok "an outside read: Gemini reviewer did not run" || bad "outside read: $st"
 grep -q '^GEMINI_SIDECAR_ALERT: ' "$out.gemini-sidecar.log" && ok "the outside read is logged loudly" || bad "no alert line"
 grep -q '^GEMINI_SIDECAR: REJECT' "$out.gemini-sidecar.log" && bad "the stopped run's REJECT was kept" || ok "the stopped run's verdict is discarded"
+# A split review whose second part was stopped still counts the first part's
+# REJECT: that part was its own clean session (Codex review, round 2).
+newcalls watchsplit; out="$work/watchsplit"
+run_sidecar "$out" "$work/v1.diff" ARL_GEMINI_SIDECAR_MAX_BYTES=1 ARL_STUB_TOOL_STEP=read_file ARL_STUB_TOOL_CALL=2 \
+  ARL_STUB_TOOL_PATH="$work/outside-secret.txt" ARL_STUB_RESPONSE='[data] real\nVERDICT: REJECT -- column lost'
+st="$(status_line "$out")"
+printf '%s' "$st" | grep -q '^GEMINI_SIDECAR: REJECT -- part 1/2: column lost' \
+  && ok "a clean part's REJECT stands when another part was stopped" || bad "split stop: $st"
+grep -q '^GEMINI_SIDECAR_ALERT: ' "$out.gemini-sidecar.log" && ok "and the stopped part is still logged loudly" || bad "no alert for the stopped part"
+grep -c 'column lost' "$out.gemini-sidecar.log" | grep -q '^[12]$' && ! grep -q 'part 2/2: column lost' "$out.gemini-sidecar.log" \
+  && ok "the stopped part's own verdict is not counted" || bad "the stopped part's verdict was counted"
+
 newcalls lookups; out="$work/lookups"
 run_sidecar "$out" "$work/v1.diff" ARL_STUB_TOOL_STEP=read_file ARL_STUB_TOOL_PATH=db/001_init.sql
 grep -qE '^GEMINI_LOOKUPS part 1/1: used=1 denied=0 cap=15' "$out.gemini-sidecar.log" \

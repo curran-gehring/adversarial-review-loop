@@ -162,12 +162,14 @@ if [ -s "$usage_all" ]; then
     "$usage_all" >> "$LOG"
 fi
 
-# A run the watcher stopped is no review at all, whatever the other parts said:
-# its verdicts are discarded, never counted.
-if [ -n "$stopped" ]; then
-  did_not_run "agy was stopped: $stopped"
-elif [ -n "$rejects" ]; then
+# A part the watcher stopped is no review: its verdict was discarded above. A
+# REJECT from a part that finished cleanly still counts (each part is its own
+# agy session); with none, the stopped part means the reviewer did not run.
+if [ -n "$rejects" ]; then
   final="REJECT -- $rejects"
+  [ -n "$stopped" ] && printf 'note: a REJECT from a clean part stands although agy was stopped in: %s\n' "$stopped" >> "$LOG"
+elif [ -n "$stopped" ]; then
+  did_not_run "agy was stopped: $stopped"
 elif [ -n "$failures" ]; then
   [ "$approvals" -gt 0 ] && failures="$failures (other parts approved)"
   did_not_run "$failures"

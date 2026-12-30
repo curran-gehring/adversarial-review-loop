@@ -268,7 +268,9 @@ outside the workspace, any tool other than reading and searching that ran, a sub
 settings that did not take (an init event without `permission_mode` request-review, or
 none), or more than 15 lookups: it kills agy, discards the review, logs
 `GEMINI_SIDECAR_ALERT` (`GEMINI_ALERT` for a lens), and reports "Gemini reviewer did not
-run: <reason>". A refused attempt is only counted.
+run: <reason>". A refused attempt is only counted. In a review split into parts, each
+part is its own agy session: a REJECT from a part that finished cleanly still counts
+when another part was stopped.
 
 What is still open, plainly:
 
