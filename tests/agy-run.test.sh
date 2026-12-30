@@ -184,7 +184,27 @@ STUB
     bad "agy outlived its watcher"; kill -9 "$(cat "$work/agy.pid")" 2>/dev/null
   fi
 else
-  printf '  skip a terminated watcher takes agy with it (POSIX signals only)\n'
+  # Windows: a watcher killed outright (TerminateProcess, no cleanup runs) must
+  # still take agy with it, through the kill-on-close job agy runs in.
+  cat > "$work/agy-sleep" <<'STUB'
+#!/usr/bin/env bash
+cat /proc/$$/winpid > "$ARL_STUB_DIR/agy.winpid"
+cat > /dev/null
+echo '{"event":"init","init":{"tools":[],"permission_mode":"request-review"}}'
+sleep 60
+STUB
+  chmod +x "$work/agy-sleep"; rm -f "$work/agy.winpid"
+  "$PY" "$helper" run --bin "$work/agy-sleep" --model m --timeout 5m --workspace "$ws" --home "$work/home" \
+    --stdin "$work/msg" --stream "$work/term.raw" --response "$work/term.resp" > /dev/null 2>&1 &
+  wpid=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$work/agy.winpid" ] && break; sleep 1; done
+  taskkill //F //PID "$(cat /proc/$wpid/winpid)" > /dev/null 2>&1; wait "$wpid" 2>/dev/null; sleep 2
+  apid="$(tr -d '\r\n' < "$work/agy.winpid" 2>/dev/null)"
+  if [ -n "$apid" ] && ! tasklist //FI "PID eq $apid" 2>/dev/null | grep -q " $apid "; then
+    ok "a watcher killed outright takes agy with it (Windows job)"
+  else
+    bad "agy outlived its killed watcher (pid ${apid:-unknown})"; taskkill //F //T //PID "$apid" > /dev/null 2>&1
+  fi
 fi
 
 # --- 5. a workspace under a denied folder is refused before agy starts -----------

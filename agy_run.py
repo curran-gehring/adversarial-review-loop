@@ -149,7 +149,52 @@ def path_values(params):
     return out
 
 
-def kill_tree(proc):
+def windows_job_for(proc):
+    """Tie agy's lifetime to this watcher on Windows: a job that kills every
+    process in it when its last handle closes, which happens however the
+    watcher ends, even when it is killed outright and no cleanup runs. agy was
+    started suspended, so it and its children are in the job before any runs."""
+    import ctypes
+    from ctypes import wintypes
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateJobObjectW.restype = wintypes.HANDLE
+
+    class BASIC(ctypes.Structure):
+        _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                    ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                    ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                    ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                    ("SchedulingClass", wintypes.DWORD)]
+
+    class IOC(ctypes.Structure):
+        _fields_ = [(n, ctypes.c_uint64) for n in ("ReadOperationCount", "WriteOperationCount",
+                    "OtherOperationCount", "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+    class EXTENDED(ctypes.Structure):
+        _fields_ = [("BasicLimitInformation", BASIC), ("IoInfo", IOC),
+                    ("ProcessMemoryLimit", ctypes.c_size_t), ("JobMemoryLimit", ctypes.c_size_t),
+                    ("PeakProcessMemoryUsed", ctypes.c_size_t), ("PeakJobMemoryUsed", ctypes.c_size_t)]
+
+    job = k32.CreateJobObjectW(None, None)
+    if not job:
+        raise OSError("CreateJobObject failed: %d" % ctypes.get_last_error())
+    info = EXTENDED()
+    info.BasicLimitInformation.LimitFlags = 0x2000   # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not k32.SetInformationJobObject(job, 9, ctypes.byref(info), ctypes.sizeof(info)):
+        raise OSError("SetInformationJobObject failed: %d" % ctypes.get_last_error())
+    if not k32.AssignProcessToJobObject(job, wintypes.HANDLE(int(proc._handle))):
+        raise OSError("AssignProcessToJobObject failed: %d" % ctypes.get_last_error())
+    if ctypes.WinDLL("ntdll").NtResumeProcess(wintypes.HANDLE(int(proc._handle))) != 0:
+        raise OSError("NtResumeProcess failed")
+    return job   # kept open for the watcher's life; never closed by hand
+
+
+def kill_tree(proc, job=None):
+    """Kill agy and everything it started. On Windows the job ends them all at
+    once; taskkill /T can miss a child that still holds agy's output pipe."""
+    if job is not None:
+        import ctypes
+        ctypes.WinDLL("kernel32").TerminateJobObject(ctypes.c_void_p(job), 1)
     if proc.poll() is not None:
         return
     try:
@@ -223,20 +268,31 @@ def cmd_run(args):
             popen = dict(cwd=ws, stdin=stdin, stdout=subprocess.PIPE, stderr=sys.stderr)
             if os.name != "nt":
                 popen["start_new_session"] = True
+            else:
+                popen["creationflags"] = 0x4   # CREATE_SUSPENDED, until it is in its job
             try:
                 proc = subprocess.Popen(cmd, **popen)
             except OSError as e:
                 write_out("status=NONE\nerror=could not start %s: %s\n" % (args.bin, e))
                 open(args.response, "w").close()
                 return 0
-            timer = threading.Timer(seconds(args.timeout) + 60, lambda: kill_tree(proc))
+            if os.name == "nt":
+                try:
+                    state["job"] = windows_job_for(proc)
+                except OSError as e:
+                    kill_tree(proc)
+                    proc.wait()
+                    write_out("status=NONE\nerror=could not tie agy to its watcher: %s\n" % e)
+                    open(args.response, "w").close()
+                    return 0
+            timer = threading.Timer(seconds(args.timeout) + 60, lambda: kill_tree(proc, state.get("job")))
             timer.daemon = True
             timer.start()
 
             def stop(why):
                 if not state["violation"]:
                     state["violation"] = why
-                kill_tree(proc)
+                kill_tree(proc, state.get("job"))
 
             for line in proc.stdout:
                 raw.write(line)
@@ -292,7 +348,7 @@ def cmd_run(args):
         if timer is not None:
             timer.cancel()
         if proc is not None and proc.poll() is None:
-            kill_tree(proc)
+            kill_tree(proc, state.get("job"))
             try:
                 proc.wait(timeout=10)
             except subprocess.TimeoutExpired:
