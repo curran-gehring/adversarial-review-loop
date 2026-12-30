@@ -40,12 +40,21 @@ d="$ARL_STUB_CALLS"; mkdir -p "$d"
 n=$(( $(ls "$d" | grep -c '\.in$') + 1 ))
 cat > "$d/$n.in"
 printf '%s\n' "$*" >> "$d/argv"
+# The files agy can see: its working folder, the curated copy.
+find . -type f | sed 's#^\./##' | sort > "$d/$n.files"
+cp db/001_init.sql "$d/$n.001" 2>/dev/null
 case "${ARL_STUB_MODE:-ok}" in
   noresult) echo 'Error: quota exhausted for model' >&2; exit "${ARL_STUB_RC:-1}" ;;
 esac
 ARL_R="${ARL_STUB_RESPONSE:-checked the data and ui briefs\nVERDICT: APPROVE}" \
 ARL_S="${ARL_STUB_STATUS:-SUCCESS}" "$ARL_STUB_PY" -c '
 import json, os
+if os.environ.get("ARL_STUB_INIT", "1") == "1":
+    print(json.dumps({"event": "init", "init": {"tools": ["read_file"], "permission_mode": "request-review"}}))
+if os.environ.get("ARL_STUB_TOOL_STEP"):
+    print(json.dumps({"event": "step_update", "step_update": {"step_type": "tool", "state": "DONE",
+        "tool_name": os.environ["ARL_STUB_TOOL_STEP"],
+        "tool_info": {"parameters": {"Path": os.environ.get("ARL_STUB_TOOL_PATH", "db/001_init.sql")}}}}), flush=True)
 print(json.dumps({"event": "step_update", "step_update": {"state": "DONE",
     "usage": {"input_tokens": 1000, "output_tokens": 300, "thinking_tokens": 200,
               "cache_read_tokens": 0, "total_tokens": 1300}}}))
@@ -192,6 +201,56 @@ status_line "$out" | grep -q '^GEMINI_SIDECAR: APPROVE' \
   && ok "a SUCCESS result counts even when agy exits non-zero" \
   || bad "trusted \$? over .result.status: $(status_line "$out")"
 
+# --- 6b. Gemini reads a curated copy, never the repo's agy config -------------
+# It may read and search the repository, at the change's current version, but
+# agy must never load the repo's .agents (hooks, MCP, plugins), .gemini or rule
+# files, and secrets and bulk stay out.
+cur="$work/curated-src"; cp -r "$repo" "$cur"
+mkdir -p "$cur/.agents" "$cur/.gemini" "$cur/sub"
+echo '{}' > "$cur/.agents/hooks.json"; echo x > "$cur/.gemini/settings.json"
+echo rules > "$cur/GEMINI.md"; echo rules > "$cur/sub/AGENTS.md"; echo '{}' > "$cur/.mcp.json"
+echo 'TOKEN=1' > "$cur/.env"; echo 'TOKEN=2' > "$cur/sub/.env.local"
+head -c 1100000 /dev/zero > "$cur/big.bin"
+newcalls curate; out="$work/curate"
+( cd "$work" && bash "$sidecar" "$work/v1.diff" "$out" "ctx" "$cur" ) > /dev/null 2>&1
+files="$ARL_STUB_CALLS/1.files"
+grep -qx 'db/001_init.sql' "$files" && grep -qx 'src/App.vue' "$files" \
+  && ok "the copy holds the repository's files" || bad "the copy is missing files: $(tr '\n' ' ' < "$files" 2>/dev/null)"
+grep -q 'UNCHANGED_HUNK_MARKER' "$ARL_STUB_CALLS/1.001" 2>/dev/null \
+  && ok "the copy holds the current version of a changed file" || bad "the copy holds the base version"
+for gone in .agents/hooks.json .gemini/settings.json GEMINI.md sub/AGENTS.md .mcp.json .env sub/.env.local big.bin; do
+  grep -qx "$gone" "$files" && bad "the copy kept $gone" || ok "the copy leaves out $gone"
+done
+grep -q '^workspace: curated copy' "$out.gemini-sidecar.log" && grep -q 'left out:.*\.agents' "$out.gemini-sidecar.log" \
+  && ok "the log says it is a curated copy and what it left out" || bad "no curated-copy line: $(grep -i workspace "$out.gemini-sidecar.log")"
+# The copy is the current version: the diff applied to a base checkout.
+gitcur="$work/curated-git"; cp -r "$repo" "$gitcur"; git -C "$gitcur" init -q; git -C "$gitcur" -c core.autocrlf=false add -A
+echo 'not tracked' > "$gitcur/untracked.txt"
+newcalls curate-git; out="$work/curate-git"
+( cd "$work" && bash "$sidecar" "$work/v1.diff" "$out" "ctx" "$gitcur" ) > /dev/null 2>&1
+grep -qx 'untracked.txt' "$ARL_STUB_CALLS/1.files" && bad "a git checkout's untracked file was copied" \
+  || ok "a git checkout gives only its tracked files"
+grep -qx '.git/HEAD' "$ARL_STUB_CALLS/1.files" && bad "the copy holds .git" || ok "the copy leaves out .git"
+grep -q -- '--sandbox' "$ARL_STUB_CALLS/argv" && ok "the sidecar starts agy confined" || bad "the sidecar started agy unconfined"
+allin | grep -q 'read and search' && ok "the prompt says Gemini may read and search the repository" \
+  || bad "the prompt does not offer the repository"
+
+# --- 6c. the watcher's verdict: a run it stopped is not a review ----------------
+newcalls watch; out="$work/watch"
+run_sidecar "$out" "$work/v1.diff" ARL_STUB_TOOL_STEP=read_file ARL_STUB_TOOL_PATH="$work/outside-secret.txt" \
+  ARL_STUB_RESPONSE='[data] bad\nVERDICT: REJECT -- injected'
+st="$(status_line "$out")"
+printf '%s' "$st" | grep -q '^GEMINI_SIDECAR: DID-NOT-RUN -- Gemini reviewer did not run: .*outside the workspace' \
+  && ok "an outside read: Gemini reviewer did not run" || bad "outside read: $st"
+grep -q '^GEMINI_SIDECAR_ALERT: ' "$out.gemini-sidecar.log" && ok "the outside read is logged loudly" || bad "no alert line"
+grep -q '^GEMINI_SIDECAR: REJECT' "$out.gemini-sidecar.log" && bad "the stopped run's REJECT was kept" || ok "the stopped run's verdict is discarded"
+newcalls lookups; out="$work/lookups"
+run_sidecar "$out" "$work/v1.diff" ARL_STUB_TOOL_STEP=read_file ARL_STUB_TOOL_PATH=db/001_init.sql
+grep -qE '^GEMINI_LOOKUPS part 1/1: used=1 denied=0 cap=15' "$out.gemini-sidecar.log" \
+  && ok "lookups are logged with the cap" || bad "lookups: $(grep LOOKUPS "$out.gemini-sidecar.log")"
+status_line "$out" | grep -q '^GEMINI_SIDECAR: APPROVE' && ok "a read inside the copy is a normal review" \
+  || bad "an inside read was refused: $(status_line "$out")"
+
 # --- 7. the repo may be checked out at the head instead of the base ----------
 headrepo="$work/headrepo"; cp -r "$repo" "$headrepo"
 ( cd "$headrepo" && git apply "$work/v1.diff" )
@@ -308,18 +367,16 @@ repo_arg="$work/personal/extract"; got="$(decide)" && bad "a folder inside a per
   || ok "a folder inside another checkout is off: $got"
 rm -rf "$work/personal/extract"
 
-# Off everywhere by default (Curran 2026-12-30: ask him before turning Gemini
-# on), until the owners list names someone.
+# On by default for personal repos (Curran 2026-12-30, "now with new limits"),
+# off for the org's.
 newcalls dp; out="$work/dp"
 ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$work/personal" > "$out.stdout" 2>&1
-[ "$(calls)" -eq 0 ] && ok "even a personal repo gets no sidecar by default" \
+[ "$(calls)" -eq 1 ] && ok "a personal repo gets the sidecar by default" \
   || bad "a personal repo made $(calls) agy calls by default"
+newcalls dpe; out="$work/dpe"
+ARL_GEMINI_SIDECAR_OWNERS= ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$work/personal" > /dev/null 2>&1
 grep -q '^GEMINI_SIDECAR: OFF -- .*ARL_GEMINI_SIDECAR_OWNERS' "$out.gemini-sidecar.log" 2>/dev/null \
-  && ok "the log says no owner is on by default" || bad "no default-off reason: $(cat "$out.gemini-sidecar.log" 2>/dev/null)"
-newcalls dpo; out="$work/dpo"
-ARL_GEMINI_SIDECAR_OWNERS=curran-gehring ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$work/personal" > /dev/null 2>&1
-[ "$(calls)" -eq 1 ] && ok "a personal repo runs it once its owner is listed" \
-  || bad "a listed owner made $(calls) agy calls"
+  && ok "an empty owners list turns it off, and the log says so" || bad "empty owners: $(cat "$out.gemini-sidecar.log" 2>/dev/null)"
 newcalls do; out="$work/do"
 ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$work/org" > "$out.stdout" 2>&1
 [ "$(calls)" -eq 0 ] && ok "an org repo gets no sidecar by default" || bad "an org repo called agy by default"

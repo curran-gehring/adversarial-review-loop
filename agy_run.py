@@ -38,7 +38,6 @@ import subprocess
 import sys
 import tempfile
 import threading
-import time
 
 # Tools a reviewer may run: reading and searching the workspace. `finish` only
 # ends the turn.
