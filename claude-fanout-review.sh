@@ -70,6 +70,18 @@ if [ -z "$REVIEW_TOKEN" ] && [ -r "$HOME/.claude/secrets.env" ]; then
   REVIEW_TOKEN="${REVIEW_TOKEN%[\"\']}"
 fi
 
+# A reviewer may read and search the repo copy it runs in, nothing else (Curran
+# 2026-12-30). Plain `claude -p` ran with the user's settings: bypassPermissions,
+# allow rules for Read, Glob, Grep and Bash anywhere, hooks, plugins and MCP
+# servers. Proven on Claude Code 2.1.358 with throwaway files: with these flags
+# the session had only Glob, Grep and Read and no MCP server; reads, searches
+# and listings outside the folder were refused (dontAsk); Bash and Write did
+# not exist; a hostile repo's .claude/settings.json, .mcp.json and CLAUDE.md
+# were ignored. --setting-sources "" loads neither the user's nor the repo's
+# settings. Never --bare: it ignores the subscription login.
+CLAUDE_LIMITS=(--tools "Read,Grep,Glob" --strict-mcp-config --permission-mode dontAsk
+  --setting-sources "" --settings '{"disableAllHooks": true}' --disable-slash-commands)
+
 C="$ARL_LENS_CORRECTNESS"
 D="$ARL_LENS_DATA"
 U="$ARL_LENS_UI"
@@ -92,9 +104,9 @@ run() {
     # not passed as an argument, which would show the token in a process list.
     [ -n "$REVIEW_TOKEN" ] && export CLAUDE_CODE_OAUTH_TOKEN="$REVIEW_TOKEN"
     if [ -n "$tmo" ]; then
-      env -u ANTHROPIC_API_KEY -u CLAUDE_REVIEW_OAUTH_TOKEN "$tmo" "$CLAUDE_TIMEOUT" claude -p --model "$CLAUDE_MODEL"
+      env -u ANTHROPIC_API_KEY -u CLAUDE_REVIEW_OAUTH_TOKEN "$tmo" "$CLAUDE_TIMEOUT" claude -p --model "$CLAUDE_MODEL" "${CLAUDE_LIMITS[@]}"
     else
-      env -u ANTHROPIC_API_KEY -u CLAUDE_REVIEW_OAUTH_TOKEN claude -p --model "$CLAUDE_MODEL"
+      env -u ANTHROPIC_API_KEY -u CLAUDE_REVIEW_OAUTH_TOKEN claude -p --model "$CLAUDE_MODEL" "${CLAUDE_LIMITS[@]}"
     fi
   } > "${OUT}.${name}.log" 2>&1
   rc=$?

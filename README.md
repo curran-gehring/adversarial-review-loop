@@ -127,7 +127,10 @@ The configuration this repo ships with and uses on itself:
 - **Codex primary:** reviewers are Claude (`claude -p`) in a 3-lens fan-out.
   Claude runs only on the Claude Code subscription path. The fan-out never passes
   `--bare`, never sets `ANTHROPIC_API_KEY`, and scrubs any inherited
-  `ANTHROPIC_API_KEY` from reviewer subprocesses.
+  `ANTHROPIC_API_KEY` from reviewer subprocesses. Each Claude reviewer may only read
+  and search the repo copy it runs in (`--tools "Read,Grep,Glob"`,
+  `--permission-mode dontAsk`, `--strict-mcp-config`, `--setting-sources ""`, hooks
+  and slash commands off); see [Claude reviewer limits](#claude-reviewer-limits).
 
 Every component is replaceable: a human author needs only `review-gate.sh`; a
 different reviewer needs only to honor the `VERDICT:` contract.
@@ -307,3 +310,35 @@ It runs with the panel runner (the default gate, and `ARL_GATE=nocodex`), not wi
 `ARL_GATE=single`. `review-gate.sh` with `ARL_REVIEW_HOST` does not forward
 `ARL_GEMINI_SIDECAR` or `ARL_REPO_OWNER`, and the remote `repo_dir` is not a checkout,
 so a remote review runs without it.
+
+## Claude reviewer limits
+
+A Claude reviewer (`claude-fanout-review.sh`) may read and search the repo copy it runs
+in, and nothing else (Curran, 2026-12-30). Before, plain `claude -p` ran with the user's
+own settings: `bypassPermissions`, allow rules for Read, Glob, Grep and Bash anywhere,
+hooks, plugins and MCP servers. Now every lens runs with:
+
+```
+--tools "Read,Grep,Glob" --strict-mcp-config --permission-mode dontAsk
+--setting-sources "" --settings '{"disableAllHooks": true}' --disable-slash-commands
+```
+
+`--setting-sources ""` loads neither the user's settings nor the reviewed repo's, so
+their allow rules, hooks, plugins and `CLAUDE.md` do not apply; the subscription login
+still works. Proven on Claude Code 2.1.358 with throwaway files, and once through this
+script: the session had only Glob, Grep and Read and no MCP server; reads, searches
+and listings outside the folder were refused ("running in don't ask mode"); Bash and
+Write did not exist; and a hostile repo's `.claude/settings.json` (allow everything,
+`bypassPermissions`, a SessionStart hook), `.mcp.json` and `CLAUDE.md` were all
+ignored. Unlike agy, Claude's CLI enforces the boundary itself, before the read.
+
+What a Claude reviewer no longer has:
+
+- **Bash:** no running tests or builds, no `git log`, `blame` or `show` for history, no
+  shell searches or scripts. Lenses that ran the tests now judge from the code.
+- **Anything outside the repo copy:** no knowledge base, memory or sibling repos, and
+  the user's `CLAUDE.md` is not loaded. The repo's `REVIEW-RULES.md` still reaches every
+  lens in the prompt.
+- **The web:** no WebFetch or WebSearch for documentation.
+- **Everything else:** no subagents, skills, slash commands, hooks, plugins or MCP
+  servers, and no Write or Edit.
