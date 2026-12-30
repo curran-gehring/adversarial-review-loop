@@ -6,7 +6,8 @@
 # for the gate to quietly stop asking the same question of each reviewer.
 #
 # Exposes: ARL_LENS_CORRECTNESS, ARL_LENS_DATA, ARL_LENS_UI, ARL_LENS_RULES,
-#          ARL_LENS_RULES_CLAUDE
+#          ARL_LENS_RULES_CLAUDE, ARL_GEMINI_SIDECAR_PATHS_DEFAULT,
+#          ARL_GEMINI_SIDECAR_OWNERS, arl_gemini_sidecar_decision
 
 ARL_LENS_CORRECTNESS="Review ONLY correctness & concurrency: logic/ordering bugs, off-by-one and boundary errors, race conditions, threading/async and isolation, object lifecycle, null/undefined/force-unwrap and crash paths, resource leaks and reference cycles, error handling. Then work through every numbered check below, one at a time; each is a class of defect that reviewers have approved here before, so do not stop at the first finding or approve before the last check. REJECT for a defect this change introduces that ordinary use will reach, and say how. Code that cannot do what it was added for counts too, such as a style, prop or handler the framework ignores. These stay non-blocking notes: malformed input that no caller sends, a volume far above normal, a difference too small for anyone to act on, another person's edit not yet shown by a view that does not poll, a test that could be stronger, and a weakness that was there before the change. (1) Late completion (the most common miss): for every request, callback, timer, poll and event handler the change adds or touches, ask what happens when it finishes after something newer began: another request or save, a switch to another record, ticket, user, session or scope, a route change, unmount, or the access that allowed it ending. A late result must not overwrite newer state, act on the wrong record, or move the user. (2) Check then act: a check and the write it guards run under the same lock, transaction or snapshot, and a check made before waiting on a lock, a query or the network is made again after it. Consider two tabs, two handlers for one gesture, two workers or a second launch doing the same thing at once, and a reader that can open a file while it is half written. (3) Release on every way out: a microphone, camera, timer, subprocess, lock, claim, connection or object URL that the change acquires is released on success, error, cancel and unmount, and when the condition that allowed it ends, such as a confirmation withdrawn or a token expiring. (4) Switching the subject: state that belongs to one record, ticket, user or scope (a retry block, a draft, a pending upload, a selection, an open detail) is reset or keyed when the view moves to another, so the next one starts clean. (5) Every way in, for a live view (a feed, a status, a poll): it shows the current state when it mounts with data already present, becomes visible again, resumes or reconnects, and does not wait for the next change to catch up. (6) Counts and limits: a cap still holds after the item being added (at most N, not N+1); a comparison at a boundary or watermark takes the intended side when the values are equal; a rule added for one path holds on every path that needs it (each branch, a remainder, a retry, the other caller). (7) Ordinary edge values: empty, one item, all values equal, zero as a real value and not as missing, a denominator or fit that a narrow filter makes zero, and the first run on a fresh install. (8) One value in two forms: an unchanged or duplicate check compares like with like (decimal with float, text with number, ordered with unordered), and a cache that single writes can fill is not treated as complete because it is not empty. (9) Kinds of failure: a refusal given for a passing reason (a duplicate session still retiring, a lock still held, a server restarting) is retried, and only a permanent one stops the work for good. (10) Checks that check the change: a test, audit or verification step reads the file, fixture or build that this change actually ships."
 ARL_LENS_DATA="Review ONLY data & persistence: SQL and schema, migrations, sync/record round-trips, serialization/parsing, units and coordinate math, and set/index/dedupe logic. Then work through every numbered check below, one at a time; each is a class of defect that reviewers have approved here before, so do not stop at the first finding or approve before the last check. REJECT for a defect this change introduces that ordinary use will reach, and say how. Code that cannot do what it was added for counts too, such as a style, prop or handler the framework ignores. These stay non-blocking notes: malformed input that no caller sends, a volume far above normal, a difference too small for anyone to act on, a test that could be stronger, and a weakness that was there before the change. (1) Boundary: for every value that crosses between two languages, systems or layers, compare what the writer really emits with what the reader accepts: parameter names and limits, timestamp precision, null, undefined, an empty string, a cleared number input, numbers that arrive as text. (2) Edges: month-end rollover, the first and last day of a range, float comparison exactly at a tolerance, stale high bits, empty and one-row input. (3) Part taken for the whole: saving, totalling, validating or paging from a filtered, searched or already cut list; a lookup bound or join that silently drops rows (NULL, blank or older ones) the caller still needs. (4) Freshness: a cache key names every input that changes the result (limit, scope, signed-in or simulated user); after a write, every other view holding that data refreshes; a slower, older reply cannot replace a newer one. (5) Reversal: a correction, undo, un-cancel, retry or one-to-many match undoes exactly what the original did, once. (6) Failing halfway: when each later step throws, what is already committed, still held (transaction, lock, credential) or wrongly reported as failed? (7) Migrations and generated files: a migration is tested on rows that existed before it; a generated file parses and does not overwrite another. (8) Two implementations of one rule (parser and display, client and server, validator and writer) agree on odd input: precedence, nesting, optional signs and digits."
@@ -25,6 +26,65 @@ ARL_LENS_UI="Review ONLY UI/view-layer correctness & regressions: view/component
 #   claims; it cannot build the repo and often cannot see the definitions it is
 #   reasoning about. The clause narrows that without forbidding real findings.
 ARL_LENS_RULES="Read ONLY the files this diff touches; do NOT explore unrelated code. Be concise, but ALWAYS state briefly what you checked and what you found before the verdict — a bare verdict with no reasoning is not a review, and will be treated as a failed one. You CANNOT build the repo here and you are seeing only part of it: do NOT assert a compile, type, or conformance error unless the diff itself plainly introduces it AND you can name the exact symbol and the rule it breaks. Remember that definitions, extensions and imports may live outside this diff, and that conformances are often synthesized rather than written (Swift derives Hashable/Equatable/Codable for enums with raw values and for structs whose members conform). If you are unsure whether something compiles, raise it as a question in your reasoning rather than as a REJECT. Reserve REJECT for a defect you can point at. End with a final line that is EXACTLY one of: 'VERDICT: APPROVE' or 'VERDICT: REJECT -- <one-line reason>'."
+
+# Paths that make a diff worth the opt-in Gemini sidecar (gemini-sidecar.sh):
+# migrations, SQL, schema and models, parsing and serialization, and sync, where
+# Gemini caught most of what Codex approved (docs/gemini-blind-spots.md). Shell
+# patterns matched with `case` against each path the diff touches, so `*`
+# crosses "/". ARL_GEMINI_SIDECAR_PATHS replaces the whole list.
+ARL_GEMINI_SIDECAR_PATHS_DEFAULT="*migration* *Migration* *migrate* *alembic* *.sql *schema* *Schema* *models* *model.* *Model.* *entity* *Entity* *serializ* *Serializ* *parse* *Parse* *parser* *Parser* *codable* *Codable* *decode* *Decode* *encode* *Encode* *sync* *Sync* *.prisma *dto.* *DTO*"
+
+# Origin owners whose repos get the Gemini sidecar by default (Curran
+# 2026-12-30: personal repos on, tuckermilling off).
+ARL_GEMINI_SIDECAR_OWNERS="curran-gehring"
+
+# arl_gemini_sidecar_decision <repo_dir> — print "on: <why>" or "off: <why>",
+# and succeed only for on. ARL_GEMINI_SIDECAR=1 or 0 always wins. Otherwise the
+# owner decides: ARL_REPO_OWNER when a caller names it (a git archive extract
+# has no origin), else the owner in repo_dir's origin URL. Any other value, or
+# an owner that cannot be read, is off, so a repo is never switched on by guess.
+# repo_dir must be the top of its own checkout: a folder inside another one (a
+# review extract under a personal config repo) must not borrow that owner.
+arl_gemini_sidecar_decision() {
+  case "${ARL_GEMINI_SIDECAR:-}" in
+    1) echo "on: ARL_GEMINI_SIDECAR=1"; return 0 ;;
+    0) echo "off: ARL_GEMINI_SIDECAR=0"; return 1 ;;
+    '') ;;
+    *) echo "off: ARL_GEMINI_SIDECAR must be 0 or 1, not '$ARL_GEMINI_SIDECAR'"; return 1 ;;
+  esac
+  _arl_owner="${ARL_REPO_OWNER:-}" _arl_from="ARL_REPO_OWNER"
+  if [ -z "$_arl_owner" ]; then
+    _arl_from="origin"
+    # A hook's GIT_DIR would point git at the pushing repo, not at repo_dir.
+    _arl_pfx="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$1" rev-parse --show-prefix 2>/dev/null)" || {
+      echo "off: repo_dir is not a git checkout, so its owner is unknown (set ARL_REPO_OWNER or ARL_GEMINI_SIDECAR=1)"; return 1; }
+    [ -z "$_arl_pfx" ] || {
+      echo "off: repo_dir is a folder inside another git checkout, so its owner is unknown (set ARL_REPO_OWNER or ARL_GEMINI_SIDECAR=1)"; return 1; }
+    _arl_url="$(env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE git -C "$1" remote get-url origin 2>/dev/null)" || {
+      echo "off: repo_dir has no origin remote, so its owner is unknown (set ARL_REPO_OWNER or ARL_GEMINI_SIDECAR=1)"; return 1; }
+    _arl_u="${_arl_url%/}"; _arl_u="${_arl_u%.git}"; _arl_path=""
+    case "$_arl_u" in
+      *://*) _arl_rest="${_arl_u#*://}"; _arl_rest="${_arl_rest#*@}"
+             case "$_arl_rest" in */*) _arl_path="${_arl_rest#*/}" ;; esac ;;
+      [A-Za-z]:[/\\]*|/*|.*) ;;                    # a local path, not a hosted remote
+      *:*) _arl_rest="${_arl_u#*@}"; _arl_path="${_arl_rest#*:}" ;;
+    esac
+    _arl_path="${_arl_path#/}"
+    case "$_arl_path" in
+      */*/*|'') _arl_owner="" ;;
+      */?*) _arl_owner="${_arl_path%%/*}" ;;
+      *) _arl_owner="" ;;
+    esac
+    [ -n "$_arl_owner" ] || {
+      echo "off: could not read an owner from origin '$_arl_url'"; return 1; }
+  fi
+  _arl_lc="$(printf '%s' "$_arl_owner" | tr '[:upper:]' '[:lower:]')"
+  for _arl_o in $ARL_GEMINI_SIDECAR_OWNERS; do
+    [ "$_arl_lc" = "$_arl_o" ] && { echo "on: $_arl_from owner $_arl_owner is personal"; return 0; }
+  done
+  echo "off: $_arl_from owner $_arl_owner is not personal (set ARL_GEMINI_SIDECAR=1 to run it)"
+  return 1
+}
 
 # Appended to ARL_LENS_RULES for Claude reviewers only (Curran 2026-12-28). In
 # replay, Claude saw most of what Codex caught and filed it as a note ("latent",

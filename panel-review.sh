@@ -69,7 +69,8 @@ trap 'arl_unlock_prefix' EXIT
 arl_clear_logs "$OUT" correctness data ui || exit 2
 rm -f "$OUT".correctness.gemini.log "$OUT".data.gemini.log "$OUT".ui.gemini.log \
   "$OUT".correctness.gemini-fallback.log "$OUT".data.gemini-fallback.log "$OUT".ui.gemini-fallback.log \
-  "$OUT".correctness.codex.log "$OUT".data.codex.log "$OUT".ui.codex.log
+  "$OUT".correctness.codex.log "$OUT".data.codex.log "$OUT".ui.codex.log \
+  "$OUT".gemini-sidecar.log
 
 DEFAULT_PANEL="correctness=codex:gpt-6.1-sol,data=codex:gpt-6.1-sol,ui=codex:gpt-6.1-sol"
 PANEL="${ARL_PANEL:-$DEFAULT_PANEL}"
@@ -107,6 +108,17 @@ for entry in $PANEL; do
   IFS=','
 done
 unset IFS
+
+# The Gemini sidecar (gemini-sidecar.sh) runs beside the lenses: one agy call
+# for the data and ui briefs, trimmed context, only for data-risk paths. On by
+# default for personal repos, off for the org's; ARL_GEMINI_SIDECAR=0/1 wins
+# (arl_gemini_sidecar_decision in lenses.sh). When off, its log says why.
+sidecar_why="$(arl_gemini_sidecar_decision "$REPO")" && sidecar_on=1 || sidecar_on=0
+if [ "$sidecar_on" = 1 ]; then
+  "$here/gemini-sidecar.sh" "$DIFF" "$OUT" "$EXTRA" "$REPO" >/dev/null 2>&1 &
+else
+  printf 'GEMINI_SIDECAR: OFF -- %s\n' "${sidecar_why#off: }" > "$OUT.gemini-sidecar.log"
+fi
 
 # Launch each assigned lens on its own backend, all in parallel.
 IFS=','
@@ -191,5 +203,27 @@ for lens in correctness data ui; do
     printf 'VERDICT: REJECT -- panel produced no verdict for the %s lens\n' "$lens" >> "$log"
   fi
 done
+
+# A REJECT the sidecar's Gemini wrote counts: it is added as the last verdict of
+# the data and ui logs, the two briefs it reviewed. This runs after every lens
+# fallback above, which look for a missing verdict and must not see this one.
+# Anything else it reports (an approval, a skip, agy failing to run) adds no
+# verdict line, so the normal panel's verdict stands and nothing falls back to
+# metered OpenRouter.
+if [ "$sidecar_on" = 1 ]; then
+  sc="$(grep -E '^GEMINI_SIDECAR: ' "$OUT.gemini-sidecar.log" 2>/dev/null | tail -1)"
+  case "$sc" in
+    "GEMINI_SIDECAR: REJECT"*)
+      reason="${sc#GEMINI_SIDECAR: REJECT}"; reason="${reason# -- }"
+      for lens in data ui; do
+        printf '\nVERDICT: REJECT -- gemini sidecar (data+ui): %s; findings in %s\n' \
+          "${reason:-no reason given}" "$OUT.gemini-sidecar.log" >> "${OUT}.${lens}.log"
+      done ;;
+    "") sc="GEMINI_SIDECAR: DID-NOT-RUN -- Gemini reviewer did not run: it wrote no status line" ;;
+  esac
+  printf 'gemini sidecar: %s\n' "${sc#GEMINI_SIDECAR: }"
+else
+  printf 'gemini sidecar: OFF -- %s\n' "${sidecar_why#off: }"
+fi
 
 echo "FANOUT_DONE"
