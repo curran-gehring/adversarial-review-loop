@@ -122,6 +122,31 @@ grep -qE '^ *251 \| ' "$work/ts.txt" \
   && bad "ts: a brace in a string or comment ended the function late" \
   || ok "ts: braces in strings and comments do not move the end"
 
+# A template string over several lines is one string: braces and "function"
+# inside it are not scopes (Codex review, round 3).
+{
+  for i in $(seq 1 99); do printf 'const c%s = %s;\n' "$i" "$i"; done
+  printf 'function realOuter(a) {\n'                       # 100
+  printf '  const sql = `\n'                                # 101
+  for i in $(seq 102 109); do printf '    function fake%s() { return 1 }\n' "$i"; done
+  printf '  `;\n'                                           # 110
+  for i in $(seq 111 159); do printf '  const w%s = a + %s;\n' "$i" "$i"; done
+  printf '}\n'                                              # 160
+  for i in $(seq 161 400); do printf 'const d%s = %s;\n' "$i" "$i"; done
+} > "$head/src/tmpl.ts"
+cat > "$work/tmpl.diff" <<'DIFF'
+diff --git a/src/tmpl.ts b/src/tmpl.ts
+--- a/src/tmpl.ts
++++ b/src/tmpl.ts
+@@ -105 +105 @@
+-    function fake105() { return 0 }
++    function fake105() { return 1 }
+DIFF
+"$PY" "$helper" trim --diff "$work/tmpl.diff" --head "$head" > "$work/tmpl.txt" 2>&1
+grep -q 'lines 100-160' "$work/tmpl.txt" \
+  && ok "a multi-line template string does not open fake scopes" \
+  || bad "template string scopes leaked: $(head -1 "$work/tmpl.txt")"
+
 # --- other files: a fixed +-80 window, overlapping ranges merged ------------
 section db/big.sql > "$work/sql.txt"
 grep -q 'lines 120-310' "$work/sql.txt" \

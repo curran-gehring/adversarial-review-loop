@@ -309,6 +309,17 @@ newcalls mv-2; run_sidecar "$work/mv-2" "$work/v2.diff" ARL_REVIEW_KEY=carry-mv
 [ "$(calls)" -eq 1 ] && allin | grep -q 'SECOND_VERSION_MARKER' \
   && ok "a diff rewritten mid-review is not saved as reviewed" \
   || bad "the rewritten diff was saved with the earlier verdict ($(calls) calls)"
+# A split re-review: each part answers only for the files it holds, so a fix in
+# one part is not marked NOT FIXED by another (Codex review, round 3).
+sed -e 's/FIRST_VERSION_MARKER/BOTH_B_MARKER/' -e 's/UNCHANGED_HUNK_MARKER/BOTH_A_MARKER/' \
+  "$work/v1.diff" > "$work/v4.diff"
+newcalls sp-1; run_sidecar "$work/sp-1" "$work/v1.diff" ARL_REVIEW_KEY=carry-sp \
+  ARL_STUB_RESPONSE='[data] 002 column\nVERDICT: REJECT -- bad column'
+newcalls sp-2; run_sidecar "$work/sp-2" "$work/v4.diff" ARL_REVIEW_KEY=carry-sp ARL_GEMINI_SIDECAR_MAX_BYTES=1
+[ "$(calls)" -eq 2 ] && allin | grep -q 'answer OTHER PART' \
+  && ok "a split re-review tells each part to leave other parts' findings to them" \
+  || bad "a split re-review does not scope prior findings by part ($(calls) calls)"
+
 # Same diff, other repository rules: a fresh, full review.
 printf '## SQL\npaths: *.sql\n\n- RULES_MARKER: never drop a column.\n' > "$work/rules.md"
 carry_case rules "$work/v1.diff" "$work/v1.diff" ARL_RULES_FILE="$work/rules.md"
@@ -341,6 +352,22 @@ newcalls mb-2
   || bad "a moved base was carried or reviewed as a delta ($(calls) calls)"
 grep -q 'base of the change moved' "$work/mb-2.gemini-sidecar.log" \
   && ok "the moved base is named in the log" || bad "no moved-base note"
+
+# A base whose touched file changed mode only: a fresh, full review. Runs only
+# where the file system keeps the executable bit (not on Windows).
+modebase="$work/modebase"; cp -r "$mbrepo" "$modebase"; chmod -x "$modebase/db/003_mb.sql"
+modebase2="$work/modebase2"; cp -r "$mbrepo" "$modebase2"; chmod +x "$modebase2/db/003_mb.sql"
+if "$ARL_STUB_PY" -c 'import os, sys; sys.exit(0 if os.access(sys.argv[1], os.X_OK) and not os.access(sys.argv[2], os.X_OK) else 1)' \
+     "$modebase2/db/003_mb.sql" "$modebase/db/003_mb.sql" 2>/dev/null; then
+  newcalls bm-1
+  ( cd "$work" && ARL_REVIEW_KEY=carry-bm bash "$sidecar" "$work/mb.diff" "$work/bm-1" "test context" "$modebase2" ) >/dev/null 2>&1
+  newcalls bm-2
+  ( cd "$work" && ARL_REVIEW_KEY=carry-bm bash "$sidecar" "$work/mb.diff" "$work/bm-2" "test context" "$modebase" ) >/dev/null 2>&1
+  [ "$(calls)" -eq 1 ] && ok "a base whose touched file changed mode means a full review" \
+    || bad "a base mode change carried the old verdict"
+else
+  printf '  skip a base mode change (this file system does not keep the executable bit)\n'
+fi
 
 # Two reviews of one key at once: the second neither reads nor writes the state.
 key2='repo#9'
