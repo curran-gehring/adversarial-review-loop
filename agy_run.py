@@ -209,6 +209,13 @@ def cmd_run(args):
     cmd = launcher + ["--model", args.model, "--print-timeout", args.timeout,
            "--sandbox", "--disable-slash-commands", "--settings", sfile,
            "--input-format", "stream-json", "--output-format", "stream-json"]
+    # A watcher told to stop must take agy with it: on POSIX agy runs in its own
+    # session, so it would otherwise outlive the watcher, unwatched. SIGTERM and
+    # SIGHUP become a normal exit so the finally block below runs.
+    if os.name != "nt":
+        for sig in (signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, lambda *_: sys.exit(128 + 15))
+    proc = timer = None
     state = {"violation": "", "lookups": 0, "denied": 0, "denied_tools": [],
              "result": None, "step_usage": [], "mode": None, "tools": None}
     try:
@@ -282,6 +289,14 @@ def cmd_run(args):
             state["exit"] = proc.wait()
             timer.cancel()
     finally:
+        if timer is not None:
+            timer.cancel()
+        if proc is not None and proc.poll() is None:
+            kill_tree(proc)
+            try:
+                proc.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                pass
         try:
             os.unlink(sfile)
         except OSError:

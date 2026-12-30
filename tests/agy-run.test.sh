@@ -161,6 +161,32 @@ run noinit
 printf '%s' "$(field noinit violation)" | grep -q 'init' && [ ! -s "$work/noinit.resp" ] \
   && ok "no init event: the run is discarded" || bad "noinit: $(cat "$work/noinit.out")"
 
+# --- 4b. stopping the watcher stops agy (Codex review: agy runs in its own
+# session on POSIX, so it would outlive an interrupted watcher). POSIX only:
+# Git Bash's kill cannot signal a native Windows Python, it terminates it.
+if [ "$(uname -s | cut -c1-5)" != MINGW ] && [ "$(uname -s | cut -c1-4)" != MSYS ]; then
+  cat > "$work/agy-sleep" <<'STUB'
+#!/usr/bin/env bash
+echo $$ > "$ARL_STUB_DIR/agy.pid"
+cat > /dev/null
+echo '{"event":"init","init":{"tools":[],"permission_mode":"request-review"}}'
+sleep 60
+STUB
+  chmod +x "$work/agy-sleep"
+  "$PY" "$helper" run --bin "$work/agy-sleep" --model m --timeout 5m --workspace "$ws" --home "$work/home" \
+    --stdin "$work/msg" --stream "$work/term.raw" --response "$work/term.resp" > /dev/null 2>&1 &
+  wpid=$!
+  for _ in 1 2 3 4 5 6 7 8 9 10; do [ -s "$work/agy.pid" ] && break; sleep 1; done
+  kill -TERM "$wpid"; wait "$wpid" 2>/dev/null; sleep 1
+  if [ -s "$work/agy.pid" ] && ! kill -0 "$(cat "$work/agy.pid")" 2>/dev/null; then
+    ok "a terminated watcher takes agy with it"
+  else
+    bad "agy outlived its watcher"; kill -9 "$(cat "$work/agy.pid")" 2>/dev/null
+  fi
+else
+  printf '  skip a terminated watcher takes agy with it (POSIX signals only)\n'
+fi
+
 # --- 5. a workspace under a denied folder is refused before agy starts -----------
 mkdir -p "$work/home/.claude/ws2"
 printf '{"event":"user","message":{"content":"x"}}\n' > "$work/msg"
