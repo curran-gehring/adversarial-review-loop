@@ -211,6 +211,9 @@ echo '{}' > "$cur/.agents/hooks.json"; echo x > "$cur/.gemini/settings.json"
 echo rules > "$cur/GEMINI.md"; echo rules > "$cur/sub/AGENTS.md"; echo '{}' > "$cur/.mcp.json"
 echo 'TOKEN=1' > "$cur/.env"; echo 'TOKEN=2' > "$cur/sub/.env.local"
 head -c 1100000 /dev/zero > "$cur/big.bin"
+# Windows and macOS file systems ignore case, so agy would load these too.
+mkdir -p "$cur/up/.Agents" "$cur/up/.GEMINI"; echo '{}' > "$cur/up/.Agents/hooks.json"; echo x > "$cur/up/.GEMINI/s.json"
+echo rules > "$cur/up/Gemini.md"; echo 'T=3' > "$cur/up/.ENV"; echo '{}' > "$cur/up/.MCP.json"
 newcalls curate; out="$work/curate"
 ( cd "$work" && bash "$sidecar" "$work/v1.diff" "$out" "ctx" "$cur" ) > /dev/null 2>&1
 files="$ARL_STUB_CALLS/1.files"
@@ -218,7 +221,8 @@ grep -qx 'db/001_init.sql' "$files" && grep -qx 'src/App.vue' "$files" \
   && ok "the copy holds the repository's files" || bad "the copy is missing files: $(tr '\n' ' ' < "$files" 2>/dev/null)"
 grep -q 'UNCHANGED_HUNK_MARKER' "$ARL_STUB_CALLS/1.001" 2>/dev/null \
   && ok "the copy holds the current version of a changed file" || bad "the copy holds the base version"
-for gone in .agents/hooks.json .gemini/settings.json GEMINI.md sub/AGENTS.md .mcp.json .env sub/.env.local big.bin; do
+for gone in .agents/hooks.json .gemini/settings.json GEMINI.md sub/AGENTS.md .mcp.json .env sub/.env.local big.bin \
+            up/.Agents/hooks.json up/.GEMINI/s.json up/Gemini.md up/.ENV up/.MCP.json; do
   grep -qx "$gone" "$files" && bad "the copy kept $gone" || ok "the copy leaves out $gone"
 done
 grep -q '^workspace: curated copy' "$out.gemini-sidecar.log" && grep -q 'left out:.*\.agents' "$out.gemini-sidecar.log" \

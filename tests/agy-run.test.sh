@@ -133,6 +133,16 @@ violation_case mode 'settings'
 run cap --cap 3
 printf '%s' "$(field cap violation)" | grep -q 'lookup cap' && ok "cap: more lookups than the cap kill the run" || bad "cap: $(cat "$work/cap.out")"
 
+# Refused lookups count toward the cap too (Gemini's own review of this file).
+{ echo "$init"; for i in 1 2 3 4; do tool read_file ERROR "{\"Path\":$(jpath "$OUT_ABS/x")}"; done; echo '{"sleep":30}'; echo "$result"; } > "$work/capdenied.events"
+run capdenied --cap 3
+printf '%s' "$(field capdenied violation)" | grep -q 'lookup cap' && ok "cap: refused lookups count toward the cap" || bad "capdenied: $(cat "$work/capdenied.out")"
+# A search query that looks like a path is not a path the tool read.
+{ echo "$init"; tool grep_search DONE "{\"SearchPath\":$(jpath "$WS_ABS"),\"Query\":\"C:\\\\Users\\\\x\",\"Includes\":[\"~tmp*\"]}"; echo "$result"; } > "$work/query.events"
+run query
+[ -z "$(field query violation)" ] && [ "$(field query status)" = SUCCESS ] && ok "a search query that looks like a path is not an outside read" \
+  || bad "query: $(cat "$work/query.out")"
+
 # --- 3. a denied attempt is only counted -----------------------------------------
 { echo "$init"; tool run_command ERROR '{"CommandLine":"echo hi"}'; tool write_file ERROR '{"Path":"x"}'; tool read_file ERROR "{\"Path\":$(jpath "$OUT_ABS/secret.txt")}"; echo "$result"; } > "$work/denied.events"
 run denied

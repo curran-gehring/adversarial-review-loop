@@ -175,7 +175,7 @@ with open(os.environ["ARL_MSG"], "w", encoding="utf-8") as fh:
       2>>"$log")" || parsed="status=NONE"
   violation="$(printf '%s\n' "$parsed" | sed -n 's/^violation=//p')"
   status="$(printf '%s\n' "$parsed" | sed -n 's/^status=//p')"
-  printf '%s\n' "$parsed" | sed -n 's/^\(lookups\|denied\|denied_tools\|usage\)=/GEMINI_\1: /p' >> "$log"
+  printf '%s\n' "$parsed" | sed -nE 's/^(lookups|denied|denied_tools|usage)=/GEMINI_\1: /p' >> "$log"
   if [ -n "$violation" ]; then
     printf 'GEMINI_ALERT: agy was stopped and its review discarded: %s\n' "$violation" >> "$log"
     printf 'gemini-fanout: ALERT %s lens: %s\n' "$name" "$violation" >&2

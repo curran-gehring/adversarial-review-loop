@@ -459,13 +459,15 @@ def build_prompt(head_text, part, k, n):
 CONFIG_DIRS = {".agents", ".gemini"}
 BULK_DIRS = {".git"}
 WALK_ONLY_DIRS = {"node_modules", ".venv", "venv", "__pycache__", ".gradle", ".next", ".idea"}
-CONFIG_NAMES = {"GEMINI.md", "AGENTS.md", ".mcp.json", "mcp_config.json"}
+CONFIG_NAMES = {"gemini.md", "agents.md", ".mcp.json", "mcp_config.json"}
 MAX_COPY_BYTES = 1024 * 1024
 
 
 def _leave_out(rel, size, walking):
-    """Why rel stays out of the copy, or None."""
-    parts = rel.split("/")
+    """Why rel stays out of the copy, or None. Names compare in lower case:
+    Windows and macOS file systems ignore case, so agy would find .Agents/ or
+    Gemini.md there just the same."""
+    parts = rel.lower().split("/")
     for d in parts[:-1]:
         if d in CONFIG_DIRS:
             return d + "/"

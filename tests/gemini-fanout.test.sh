@@ -349,6 +349,8 @@ outp="$work/confined"
 run_fanout "$outp" ARL_LENSES=data > /dev/null 2>&1
 grep -q -- '--settings' "$ARL_STUB_ARGV" && grep -q -- '--sandbox' "$ARL_STUB_ARGV" && grep -q -- '--disable-slash-commands' "$ARL_STUB_ARGV" \
   && ok "agy starts with --settings, --sandbox and --disable-slash-commands" || bad "agy started unconfined: $(cat "$ARL_STUB_ARGV")"
+grep -qE '^GEMINI_lookups: [0-9]+$' "$work/confined.data.log" \
+  && ok "the lens logs its lookups" || bad "no lookups line in the lens log"
 outp="$work/forbidden"
 run_fanout "$outp" ARL_LENSES=data ARL_STUB_TOOL_STEP=run_command \
   ARL_STUB_RESPONSE='found nothing\nVERDICT: APPROVE' > /dev/null 2>&1

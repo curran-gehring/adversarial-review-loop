@@ -126,11 +126,13 @@ def inside(path, workspace):
 
 
 PATHY_KEY = re.compile(r"path|dir|file|folder|uri|target|cwd|root", re.I)
-WIN_ABS = re.compile(r"^[A-Za-z]:[\\/]")
+# Keys whose values are search text or globs, never a location to read.
+TEXT_KEY = re.compile(r"query|pattern|includes?|excludes?|regex|text", re.I)
 
 
 def path_values(params):
-    """Strings in a tool's parameters that name a file or folder."""
+    """Strings in a tool's parameters that name a file or folder: the values of
+    path-like keys only, so a search query that looks like a path is not one."""
     out = []
 
     def walk(x, key=""):
@@ -141,7 +143,7 @@ def path_values(params):
             for v in x:
                 walk(v, key)
         elif isinstance(x, str) and x.strip():
-            if PATHY_KEY.search(key) or WIN_ABS.match(x) or x.startswith("~"):
+            if PATHY_KEY.search(key) and not TEXT_KEY.search(key):
                 out.append(x.strip())
     walk(params or {})
     return out
@@ -262,6 +264,9 @@ def cmd_run(args):
                 params = (su.get("tool_info") or {}).get("parameters")
                 if name in READ_TOOLS:
                     state["lookups"] += 1
+                    if state["lookups"] > args.cap:   # refused lookups count too
+                        stop("lookup cap %d passed (%d lookups)" % (args.cap, state["lookups"]))
+                        continue
                 if su.get("state") == "ERROR":
                     state["denied"] += 1
                     state["denied_tools"].append(name)
@@ -274,9 +279,6 @@ def cmd_run(args):
                 outside = [p for p in path_values(params) if not inside(p, ws)]
                 if outside:
                     stop("agy's %s reached outside the workspace: %s" % (name, outside[0]))
-                    continue
-                if state["lookups"] > args.cap:
-                    stop("lookup cap %d passed (%d lookups)" % (args.cap, state["lookups"]))
             state["exit"] = proc.wait()
             timer.cancel()
     finally:
