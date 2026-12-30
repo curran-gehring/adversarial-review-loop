@@ -175,8 +175,9 @@ def brace_scopes(lines):
     method or class. Braces inside strings and comments are skipped."""
     stack, out = [], []
     in_block_comment = False
+    quote = None              # carried across lines: a backtick string can span them
     for n, line in enumerate(lines, 1):
-        i, quote = 0, None
+        i = 0
         while i < len(line):
             c = line[i]
             two = line[i:i + 2]
