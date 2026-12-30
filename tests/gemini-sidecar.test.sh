@@ -264,6 +264,68 @@ run_sidecar "$out" "$work/v2.diff" ARL_REVIEW_KEY='repo#8'
 allin | grep -q 'UNCHANGED_HUNK_MARKER' && ok "a failed run saves no state" \
   || bad "a failed run left state behind"
 
+# --- 8b. what the interdiff and the carried verdict must not miss ------------
+# Codex review 2026-12-30: an interdiff of stripped lines missed a mode-only or
+# final-newline-only change and carried the old verdict, and the carried verdict
+# ignored changed rules, context and base.
+carry_case() {   # carry_case <name> <diff_v1> <diff_v2> [env for run 2...]
+  local name="$1" d1="$2" d2="$3"; shift 3
+  newcalls "$name-1"; run_sidecar "$work/$name-1" "$d1" ARL_REVIEW_KEY="carry-$name"
+  newcalls "$name-2"; run_sidecar "$work/$name-2" "$d2" ARL_REVIEW_KEY="carry-$name" "$@"
+}
+# Mode only: the same content, now executable.
+awk '/^--- a\/db\/002_more.sql/{print "old mode 100644"; print "new mode 100755"} {print}' \
+  "$work/v1.diff" > "$work/v1-mode.diff"
+carry_case mode "$work/v1.diff" "$work/v1-mode.diff"
+[ "$(calls)" -eq 1 ] && allin | grep -q 'new mode 100755' \
+  && ok "a mode-only change since the last review is reviewed, not carried" \
+  || bad "a mode-only change was carried ($(calls) calls)"
+# Final newline only.
+{ cat "$work/v1.diff"; printf '%s\n' '\ No newline at end of file'; } > "$work/v1-nonl.diff"
+carry_case nonl "$work/v1.diff" "$work/v1-nonl.diff"
+[ "$(calls)" -eq 1 ] && ok "a final-newline-only change is reviewed, not carried" \
+  || bad "a final-newline-only change was carried"
+# Same diff, other context: a fresh review.
+newcalls ctx-1; run_sidecar "$work/ctx-1" "$work/v1.diff" ARL_REVIEW_KEY=carry-ctx
+newcalls ctx-2
+( cd "$work" && ARL_REVIEW_KEY=carry-ctx bash "$sidecar" "$work/v1.diff" "$work/ctx-2" "other context" "$repo" ) >/dev/null 2>&1
+[ "$(calls)" -eq 1 ] && ok "changed context means the verdict is not carried" \
+  || bad "a verdict was carried across changed context"
+# Same diff, other repository rules: a fresh, full review.
+printf '## SQL\npaths: *.sql\n\n- RULES_MARKER: never drop a column.\n' > "$work/rules.md"
+carry_case rules "$work/v1.diff" "$work/v1.diff" ARL_RULES_FILE="$work/rules.md"
+[ "$(calls)" -eq 1 ] && allin | grep -q 'UNCHANGED_HUNK_MARKER' && allin | grep -q RULES_MARKER \
+  && ok "changed rules mean a full review" || bad "changed rules did not force a full review"
+# Same change on a base that moved under a touched file: a fresh, full review.
+movedbase="$work/movedbase"; cp -r "$repo" "$movedbase"
+printf -- '-- BASE_MOVED_MARKER\nCREATE TABLE b (id int);\n' > "$movedbase/db/002_more.sql"
+newcalls mb-1; run_sidecar "$work/mb-1" "$work/v1.diff" ARL_REVIEW_KEY=carry-mb
+newcalls mb-2
+( cd "$work" && ARL_REVIEW_KEY=carry-mb bash "$sidecar" "$work/v1.diff" "$work/mb-2" "test context" "$movedbase" ) >/dev/null 2>&1
+[ "$(calls)" -eq 1 ] && allin | grep -q 'UNCHANGED_HUNK_MARKER' \
+  && ok "a base that moved under a touched file means a full review" \
+  || bad "a moved base was carried or reviewed as a delta ($(calls) calls)"
+grep -q 'base of the change moved' "$work/mb-2.gemini-sidecar.log" \
+  && ok "the moved base is named in the log" || bad "no moved-base note"
+
+# Two reviews of one key at once: the second neither reads nor writes the state.
+key2='repo#9'
+newcalls k1; run_sidecar "$work/k1" "$work/v1.diff" ARL_REVIEW_KEY="$key2"
+sdir="$(ls -d "$ARL_GEMINI_STATE_DIR"/repo_9-* | head -1)"
+before="$(cksum < "$sdir/state.json" 2>/dev/null)"
+mkdir "$sdir.lock"
+newcalls k2; run_sidecar "$work/k2" "$work/v2.diff" ARL_REVIEW_KEY="$key2"
+rmdir "$sdir.lock"
+allin | grep -q 'UNCHANGED_HUNK_MARKER' && ok "a key already in use gets a full review" \
+  || bad "a busy key was used for a delta"
+grep -q 'another review of this key' "$work/k2.gemini-sidecar.log" \
+  && ok "the busy key is named in the log" || bad "no busy-key note"
+[ -n "$before" ] && [ "$(cksum < "$sdir/state.json")" = "$before" ] \
+  && ok "a review that did not hold the key leaves its state alone" \
+  || bad "the state was rewritten without the key's lock"
+[ "$(ls "$sdir" | grep -vc '^state.json$')" -eq 0 ] \
+  && ok "the state is one file, replaced whole" || bad "the state is split across files: $(ls "$sdir")"
+
 # --- 9. panel integration --------------------------------------------------------
 codex_panel="correctness=codex:gpt-6.1-sol,data=codex:gpt-6.1-sol,ui=codex:gpt-6.1-sol"
 last_verdict() { grep -E '^[[:space:]]*VERDICT[[:space:]]*:' "$1" 2>/dev/null | tail -1; }
@@ -308,6 +370,16 @@ printf 'GEMINI_SIDECAR: REJECT -- stale\n' > "$out.gemini-sidecar.log"
 ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$repo" > /dev/null 2>&1
 grep -q 'stale' "$out.data.log" && bad "a stale sidecar REJECT reached the verdict" \
   || ok "a stale sidecar log is cleared before the run"
+
+# --- 10. the runner must be executable in git ----------------------------------
+# panel-review.sh runs it directly, and a file authored on Windows commits as
+# 100644, which macOS refuses to run.
+if git -C "$here/.." rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  for f in gemini-sidecar.sh tests/gemini-sidecar.test.sh tests/gemini-sidecar-context.test.sh; do
+    git -C "$here/.." ls-files -s "$f" | grep -q '^100755 ' \
+      && ok "$f is mode 100755 in git" || bad "$f is not mode 100755 in git"
+  done
+fi
 
 printf '\n'
 if [ "$fails" -eq 0 ]; then
