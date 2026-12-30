@@ -264,6 +264,51 @@ run_sidecar "$out" "$work/v2.diff" ARL_REVIEW_KEY='repo#8'
 allin | grep -q 'UNCHANGED_HUNK_MARKER' && ok "a failed run saves no state" \
   || bad "a failed run left state behind"
 
+# --- 9. panel integration --------------------------------------------------------
+codex_panel="correctness=codex:gpt-6.1-sol,data=codex:gpt-6.1-sol,ui=codex:gpt-6.1-sol"
+last_verdict() { grep -E '^[[:space:]]*VERDICT[[:space:]]*:' "$1" 2>/dev/null | tail -1; }
+
+newcalls p0; out="$work/p0"
+ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$repo" > /dev/null 2>&1
+[ "$(calls)" -eq 0 ] && ok "the panel makes no Gemini call unless ARL_GEMINI_SIDECAR=1" \
+  || bad "the default panel called agy"
+
+newcalls p1; out="$work/p1"
+ARL_GEMINI_SIDECAR=1 ARL_STUB_RESPONSE='[data] rows lost\nVERDICT: REJECT -- rows lost' \
+  ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$repo" > "$out.stdout" 2>&1
+[ "$(calls)" -eq 1 ] && ok "ARL_GEMINI_SIDECAR=1 adds one Gemini call to the panel" \
+  || bad "sidecar panel made $(calls) agy calls"
+for lens in data ui; do
+  last_verdict "$out.$lens.log" | grep -q '^VERDICT: REJECT -- gemini sidecar' \
+    && ok "a Gemini REJECT counts toward the $lens verdict" \
+    || bad "$lens verdict ignores the Gemini REJECT: $(last_verdict "$out.$lens.log")"
+done
+last_verdict "$out.correctness.log" | grep -q '^VERDICT: APPROVE' \
+  && ok "the correctness verdict is left alone" || bad "correctness verdict changed"
+
+newcalls p2; out="$work/p2"
+ARL_GEMINI_SIDECAR=1 ARL_STUB_MODE=noresult \
+  ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$repo" > "$out.stdout" 2>&1
+for lens in correctness data ui; do
+  last_verdict "$out.$lens.log" | grep -q '^VERDICT: APPROVE' \
+    && ok "agy failing leaves the $lens verdict standing" \
+    || bad "agy failing changed the $lens verdict: $(last_verdict "$out.$lens.log")"
+done
+grep -q 'Gemini reviewer did not run' "$out.stdout" \
+  && ok "the panel reports that the Gemini reviewer did not run" || bad "panel did not report the failure"
+
+newcalls p3; out="$work/p3"
+ARL_GEMINI_SIDECAR=1 ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$repo" > /dev/null 2>&1
+grep -c '^VERDICT' "$out.data.log" | grep -q '^1$' \
+  && ok "a Gemini APPROVE adds no verdict line" || bad "a Gemini APPROVE was appended"
+
+# A stale sidecar log from an earlier run must not be read as this run's.
+newcalls p4; out="$work/p4"
+printf 'GEMINI_SIDECAR: REJECT -- stale\n' > "$out.gemini-sidecar.log"
+ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$repo" > /dev/null 2>&1
+grep -q 'stale' "$out.data.log" && bad "a stale sidecar REJECT reached the verdict" \
+  || ok "a stale sidecar log is cleared before the run"
+
 printf '\n'
 if [ "$fails" -eq 0 ]; then
   printf 'gemini-sidecar: ALL PASS\n'; exit 0
