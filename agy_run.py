@@ -44,6 +44,9 @@ import threading
 READ_TOOLS = {"read_file", "view_file", "grep_search", "find_by_name", "list_dir"}
 CONTROL_TOOLS = {"finish"}
 DEFAULT_CAP = 15
+# An ERROR step counts as refused only with agy's permission wording; any
+# other error means the tool ran and then failed.
+REFUSED = re.compile(r"permission check failed|permission denied|deny rule|requires? (your )?approval|soft-denied", re.I)
 
 # Proven on agy 1.6.6: these refuse writes, commands, URL fetches and MCP.
 BASE_DENY = ["write_file(*)", "command(*)", "unsandboxed(*)", "read_url(*)",
@@ -195,14 +198,19 @@ def kill_tree(proc, job=None):
     if job is not None:
         import ctypes
         ctypes.WinDLL("kernel32").TerminateJobObject(ctypes.c_void_p(job), 1)
+    if os.name != "nt":
+        # The whole group, even when agy itself has exited: a child it left
+        # behind may still hold its output and keep the reader waiting.
+        try:
+            os.killpg(proc.pid, signal.SIGKILL)
+        except OSError:
+            pass
     if proc.poll() is not None:
         return
     try:
         if os.name == "nt":
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        else:
-            os.killpg(proc.pid, signal.SIGKILL)
     except OSError:
         pass
     try:
@@ -331,8 +339,14 @@ def cmd_run(args):
                         stop("lookup cap %d passed (%d lookups)" % (args.cap, state["lookups"]))
                         continue
                 if su.get("state") == "ERROR":
-                    state["denied"] += 1
-                    state["denied_tools"].append(name)
+                    err = json.dumps((su.get("tool_info") or {}).get("error") or "")
+                    if REFUSED.search(err):     # agy refused it: nothing ran
+                        state["denied"] += 1
+                        state["denied_tools"].append(name)
+                        continue
+                    if name in READ_TOOLS:      # a read that failed returned nothing
+                        continue
+                    stop("agy ran the tool %s (it then failed), which a reviewer may not use" % name)
                     continue
                 if name in CONTROL_TOOLS:
                     continue
@@ -347,7 +361,7 @@ def cmd_run(args):
     finally:
         if timer is not None:
             timer.cancel()
-        if proc is not None and proc.poll() is None:
+        if proc is not None:   # also reaps any child agy left behind
             kill_tree(proc, state.get("job"))
             try:
                 proc.wait(timeout=10)
