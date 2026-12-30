@@ -96,6 +96,11 @@ VERDICT: REJECT -- <one-line reason>
 the union of findings from the rejecting lenses. Then emit a single final
 `VERDICT:` line (this is what the pre-push gate keys on).
 
+With the opt-in Gemini sidecar (`ARL_GEMINI_SIDECAR=1`, see the README), a REJECT
+Gemini wrote is appended as the last `VERDICT:` line of the data and ui logs, so it
+counts here like any lens. When agy fails to run, the sidecar adds nothing and the
+three lenses decide alone.
+
 ## The loop
 
 1. Produce the diff: `git diff main...HEAD > /tmp/review.diff`.

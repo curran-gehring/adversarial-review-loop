@@ -66,6 +66,13 @@ were tested on, the sample is small, and "same bug" was judged by reading.
 A replay must run with no tools and no memory. With a shell, the lens read the knowledge
 base and its own memories, which can hold the past review.
 
+## Getting Gemini back cheaply
+
+The opt-in Gemini sidecar (`ARL_GEMINI_SIDECAR=1`, see the README) puts Gemini back on
+the diffs where it caught the most, the ones touching migrations, SQL, schema, parsing
+and sync, in one call for the data and ui briefs with trimmed context. On a replay of
+tucker_bi #1134 it used 100,421 tokens where the two Gemini lenses had used 350,636.
+
 ## Keeping it useful
 
 When a defect ships that a lens could have seen, add it to the repo's `REVIEW-RULES.md`
