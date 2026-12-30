@@ -9,11 +9,19 @@ the change independent of the author's and the other reviewers'.
 Subcommands:
   trim --diff D --head DIR          print the trimmed context for D's hunks,
                                     read from the current versions under DIR
+  prepare ...                       build the review's request(s) and plan.env
+  parse --stream S --response R     read one agy stream-json reply
+  save-state ...                    record a finished review for the next delta
 """
 import argparse
 import ast
+import difflib
+import hashlib
+import json
 import os
 import re
+import shutil
+import subprocess
 import sys
 
 # A file this short goes whole: its enclosing-scope trimming would save little.
@@ -311,6 +319,298 @@ def read_text(path):
         return fh.read()
 
 
+# --- the current version, the base, and the interdiff ------------------------
+
+def _git_env(cwd):
+    env = {k: v for k, v in os.environ.items()
+           if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_PREFIX")}
+    # Never let git find a repository above the scratch copy: `git apply`
+    # inside one would patch paths relative to that repository instead.
+    env["GIT_CEILING_DIRECTORIES"] = os.path.dirname(os.path.abspath(cwd))
+    return env
+
+
+def _copy_paths(src, dst, paths):
+    os.makedirs(dst, exist_ok=True)
+    for p in paths:
+        s = os.path.join(src, p)
+        if os.path.isfile(s):
+            d = os.path.join(dst, p)
+            os.makedirs(os.path.dirname(d), exist_ok=True)
+            shutil.copyfile(s, d)
+
+
+def _applied(src, dst, diff, reverse=False):
+    """Copy src to dst and apply diff there; True when it applied cleanly."""
+    if os.path.exists(dst):
+        shutil.rmtree(dst)
+    shutil.copytree(src, dst)
+    cmd = ["git", "apply", "--ignore-whitespace", "--whitespace=nowarn"]
+    if reverse:
+        cmd.append("-R")
+    cmd.append(os.path.abspath(diff))
+    r = subprocess.run(cmd, cwd=dst, env=_git_env(dst),
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return r.returncode == 0
+
+
+def diff_paths(files):
+    out = set()
+    for f in files:
+        for p in (f.old, f.new):
+            if p:
+                out.add(p)
+    return out
+
+
+def materialize(diff, repo, work, paths):
+    """Return (base_dir or None, head_dir, orientation). repo_dir may hold the
+    base of the change (the diff applies forward) or its head (it applies in
+    reverse); only the touched paths are copied."""
+    snap = os.path.join(work, "snap")
+    _copy_paths(repo, snap, paths)
+    head = os.path.join(work, "head")
+    if _applied(snap, head, diff):
+        return snap, head, "base"
+    base = os.path.join(work, "base")
+    if _applied(snap, base, diff, reverse=True):
+        return base, snap, "head"
+    return None, snap, "unknown"
+
+
+def interdiff(old_dir, new_dir, paths):
+    """Unified diff from the earlier head to the current one, file by file."""
+    out = []
+    for p in sorted(paths):
+        a_path, b_path = os.path.join(old_dir, p), os.path.join(new_dir, p)
+        a = read_lines(a_path) if os.path.isfile(a_path) else None
+        b = read_lines(b_path) if os.path.isfile(b_path) else None
+        if a == b:
+            continue
+        out.append("diff --git a/%s b/%s" % (p, p))
+        if a is None:
+            out.append("new file mode 100644")
+        if b is None:
+            out.append("deleted file mode 100644")
+        body = list(difflib.unified_diff(a or [], b or [],
+                                         "a/" + p if a is not None else "/dev/null",
+                                         "b/" + p if b is not None else "/dev/null",
+                                         n=3, lineterm=""))
+        out.extend(body)
+    return "\n".join(out) + ("\n" if out else "")
+
+
+# --- the request ----------------------------------------------------------------
+
+def state_dir(root, key):
+    safe = re.sub(r"[^A-Za-z0-9._-]", "_", key)[:80]
+    return os.path.join(root, "%s-%s" % (safe, hashlib.sha1(key.encode("utf-8")).hexdigest()[:8]))
+
+
+def header(delta, prior, all_paths):
+    env = os.environ
+    parts = [
+        "You are the data and the ui lenses of a parallel adversarial code review, "
+        "both in this one pass.",
+        "You have no tools in this review: you cannot run commands or tests, open files, or "
+        "search, and there is no workspace. Everything you get is inlined below: the diff, and "
+        "the code around every change in its current version, line-numbered (the enclosing "
+        "function or class, or 80 lines either side; a short file is whole). Review that text "
+        "and answer in text alone.",
+        "DATA BRIEF. " + env.get("ARL_LENS_DATA", ""),
+        "UI BRIEF. " + env.get("ARL_LENS_UI", ""),
+        "Work through both briefs and all of their numbered checks. Label each finding [data] "
+        "or [ui]. Your one final verdict covers both briefs: REJECT when either brief finds a "
+        "blocking defect.",
+    ]
+    if env.get("ARL_EXTRA"):
+        parts.append("Extra context: " + env["ARL_EXTRA"])
+    if delta:
+        parts.append(
+            "THIS IS A RE-REVIEW. You reviewed an earlier version of this change; your review of "
+            "it is below. You are given ONLY what changed since that version (an interdiff from "
+            "it to the current head), with the code around those changes. First confirm each "
+            "finding of your earlier review, one at a time: FIXED (say what fixed it) or NOT "
+            "FIXED. A finding whose code this interdiff does not touch is NOT FIXED. Any NOT "
+            "FIXED blocking finding means REJECT. Then review what changed under both briefs.")
+        parts.append("Files in the whole change: " + ", ".join(sorted(all_paths)))
+        parts.append("YOUR EARLIER REVIEW:\n" + prior.strip())
+    if env.get("ARL_RULES"):
+        parts.append(env["ARL_RULES"])
+    return "\n\n".join(x for x in parts if x)
+
+
+def split_sections(files, contexts, cap, head_text):
+    """Group files into parts under cap bytes, in diff order. Each file and its
+    context go to exactly one part; only the header is repeated."""
+    blobs = []
+    for f in files:
+        blobs.append(("\n".join(f.lines) + "\n", contexts.get(id(f), ""), f.path))
+    size = lambda b: len(b[0].encode("utf-8")) + len(b[1].encode("utf-8"))
+    hsize = len(head_text.encode("utf-8")) + 400
+    total = hsize + sum(size(b) for b in blobs)
+    if total <= cap:
+        return [blobs]
+    parts, cur, cur_size = [], [], hsize
+    for b in blobs:
+        if cur and cur_size + size(b) > cap:
+            parts.append(cur)
+            cur, cur_size = [], hsize
+        cur.append(b)
+        cur_size += size(b)
+    if cur:
+        parts.append(cur)
+    return parts
+
+
+def build_prompt(head_text, part, k, n, delta):
+    pieces = [head_text]
+    if n > 1:
+        pieces.append("This change is too large for one request, so it is reviewed in %d parts. "
+                      "This is part %d of %d; it holds: %s. Review the files in this part; "
+                      "the other parts go to separate requests." % (
+                          n, k, n, ", ".join(b[2] for b in part)))
+    label = ("What changed since the version you last reviewed (interdiff):"
+             if delta else "Unified diff under review:")
+    pieces.append(label + "\n\n" + "".join(b[0] for b in part))
+    ctx = "".join(b[1] for b in part)
+    if ctx.strip():
+        pieces.append("Code around each change, current version, line-numbered:\n\n" + ctx)
+    return "\n\n".join(pieces)
+
+
+def cmd_prepare(args):
+    work = args.work
+    os.makedirs(work, exist_ok=True)
+    notes, mode, prior_status, prior = [], "full", "", ""
+    new_files = parse_diff(read_text(args.diff))
+    paths = diff_paths(new_files)
+
+    sdir = state_dir(args.state_root, args.key) if args.key and args.state_root else ""
+    last_diff = os.path.join(sdir, "last.diff") if sdir else ""
+    old_files = []
+    if last_diff and os.path.isfile(last_diff):
+        old_files = parse_diff(read_text(last_diff))
+        paths |= diff_paths(old_files)
+    elif args.key:
+        notes.append("no saved review for key %s; full review" % args.key)
+
+    base, head, orient = materialize(args.diff, args.repo, work, paths)
+    if orient == "unknown":
+        notes.append("the diff applies to repo_dir neither forward nor in reverse; "
+                     "file contents are shown as found in repo_dir")
+
+    review_text, review_files = None, new_files
+    if old_files:
+        if base is None:
+            notes.append("delta re-review unavailable: the base of the change could not be "
+                         "rebuilt from repo_dir; full review")
+        else:
+            old_head = os.path.join(work, "old")
+            if not _applied(base, old_head, last_diff):
+                notes.append("delta re-review unavailable: the last reviewed version does not "
+                             "apply to this base; full review")
+            else:
+                text = interdiff(old_head, head, paths)
+                prior = read_text(os.path.join(sdir, "last.response")) \
+                    if os.path.isfile(os.path.join(sdir, "last.response")) else ""
+                prior_status = read_text(os.path.join(sdir, "last.status")).strip() \
+                    if os.path.isfile(os.path.join(sdir, "last.status")) else ""
+                if not text.strip():
+                    mode = "unchanged"
+                else:
+                    mode, review_text = "delta", text
+                    review_files = parse_diff(text)
+
+    parts = []
+    if mode != "unchanged":
+        contexts = {}
+        for f in review_files:
+            contexts[id(f)] = trim([f], head)
+        head_text = header(mode == "delta", prior, diff_paths(new_files))
+        groups = split_sections(review_files, contexts, args.max_bytes, head_text)
+        for k, group in enumerate(groups, 1):
+            prompt = build_prompt(head_text, group, k, len(groups), mode == "delta")
+            pth = os.path.join(work, "part%03d.ndjson" % k)
+            with open(pth, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(json.dumps({"event": "user", "message": {"content": prompt}}) + "\n")
+            parts.append(pth)
+            if len(prompt.encode("utf-8")) > args.max_bytes and len(groups) > 1:
+                notes.append("part %d is over the byte cap on its own (%d bytes)" % (
+                    k, len(prompt.encode("utf-8"))))
+        if review_text is not None:
+            with open(os.path.join(work, "interdiff.diff"), "w", encoding="utf-8",
+                      newline="\n") as fh:
+                fh.write(review_text)
+
+    with open(os.path.join(work, "plan.env"), "w", encoding="utf-8", newline="\n") as fh:
+        fh.write("mode=%s\n" % mode)
+        fh.write("orientation=%s\n" % orient)
+        fh.write("state_dir=%s\n" % sdir)
+        fh.write("prior_status=%s\n" % prior_status.replace("\n", " "))
+        for p in parts:
+            fh.write("part=%s\n" % p)
+        for note in notes:
+            fh.write("note=%s\n" % note)
+    return 0
+
+
+def cmd_parse(args):
+    """Print status=, error= and usage lines for one agy stream; write the
+    reply to --response. The result event's status is the signal, not agy's
+    exit code: agy can exit 0 on a turn that failed."""
+    result, step_usage = None, []
+    for line in read_text(args.stream).splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("event") == "result":
+            result = ev.get("result") or {}
+        su = ev.get("step_update")
+        if isinstance(su, dict) and isinstance(su.get("usage"), dict):
+            step_usage.append(su["usage"])
+    keys = ("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens")
+    usage = result.get("usage") if isinstance(result, dict) else None
+    if not isinstance(usage, dict):
+        usage = {k: sum(int(u.get(k) or 0) for u in step_usage) for k in keys} if step_usage else None
+    out = []
+    if result is None:
+        out.append("status=NONE")
+    else:
+        out.append("status=%s" % (result.get("status") or "MISSING"))
+        err = result.get("error") or result.get("error_message") or ""
+        if err:
+            out.append("error=%s" % str(err).replace("\n", " ")[:300])
+    if usage:
+        out.append("usage=" + " ".join("%s=%d" % (k, int(usage.get(k) or 0)) for k in keys))
+    response = (result or {}).get("response") or ""
+    with open(args.response, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(response)
+    write_out("\n".join(out) + "\n")
+    return 0
+
+
+def cmd_save_state(args):
+    os.makedirs(args.state_dir, exist_ok=True)
+    for name, src, text in (("last.diff", args.diff, None),
+                            ("last.response", args.response, None),
+                            ("last.status", None, args.status)):
+        tmp = os.path.join(args.state_dir, name + ".tmp")
+        if src is not None:
+            shutil.copyfile(src, tmp)
+        else:
+            with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(text + "\n")
+        os.replace(tmp, os.path.join(args.state_dir, name))
+    return 0
+
+
 # --- commands -----------------------------------------------------------------
 
 def write_out(text):
@@ -331,6 +631,24 @@ def main(argv):
     p.add_argument("--diff", required=True)
     p.add_argument("--head", required=True)
     p.set_defaults(fn=cmd_trim)
+    p = sub.add_parser("prepare")
+    p.add_argument("--diff", required=True)
+    p.add_argument("--repo", required=True)
+    p.add_argument("--work", required=True)
+    p.add_argument("--state-root", default="")
+    p.add_argument("--key", default="")
+    p.add_argument("--max-bytes", type=int, required=True)
+    p.set_defaults(fn=cmd_prepare)
+    p = sub.add_parser("parse")
+    p.add_argument("--stream", required=True)
+    p.add_argument("--response", required=True)
+    p.set_defaults(fn=cmd_parse)
+    p = sub.add_parser("save-state")
+    p.add_argument("--state-dir", required=True)
+    p.add_argument("--diff", required=True)
+    p.add_argument("--response", required=True)
+    p.add_argument("--status", required=True)
+    p.set_defaults(fn=cmd_save_state)
     args = ap.parse_args(argv)
     return args.fn(args)
 
