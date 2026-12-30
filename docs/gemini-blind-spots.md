@@ -68,7 +68,7 @@ base and its own memories, which can hold the past review.
 
 ## Getting Gemini back cheaply
 
-The Gemini sidecar (on by default for personal repos, see the README) puts Gemini back on
+The Gemini sidecar (off by default, see the README) puts Gemini back on
 the diffs where it caught the most, the ones touching migrations, SQL, schema, parsing
 and sync, in one call for the data and ui briefs with trimmed context. On a replay of
 tucker_bi #1134 it used 100,421 tokens where the two Gemini lenses had used 350,636.

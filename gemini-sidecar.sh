@@ -12,9 +12,9 @@
 #     view stays independent of the author and the other reviewers);
 #   - it runs only when the diff touches a data-risk path.
 # Every run is a full review of the exact diff it is given; nothing is saved
-# between runs. panel-review.sh runs it beside the normal panel: by default
-# for personal repos, and whenever ARL_GEMINI_SIDECAR=1 (see
-# arl_gemini_sidecar_decision in lenses.sh).
+# between runs. panel-review.sh runs it beside the normal panel when
+# ARL_GEMINI_SIDECAR=1 or the repo's owner is in ARL_GEMINI_SIDECAR_OWNERS
+# (empty by default; see arl_gemini_sidecar_decision in lenses.sh).
 #
 # Writes <out_prefix>.gemini-sidecar.log, whose last GEMINI_SIDECAR: line is:
 #   GEMINI_SIDECAR: APPROVE
