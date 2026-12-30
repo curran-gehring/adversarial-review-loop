@@ -58,8 +58,8 @@ case "$BIN" in */*|*\\*) BIN="$(arl_abs "$BIN")" ;; esac
 LOG="$OUT.gemini-sidecar.log"
 
 arl_lock_prefix "$OUT" || exit 2
-tmp=""
-trap '[ -n "$tmp" ] && rm -rf "$tmp"; arl_unlock_prefix' EXIT
+tmp=""; key_lock=""
+trap '[ -n "$tmp" ] && rm -rf "$tmp"; [ -n "$key_lock" ] && rmdir "$key_lock" 2>/dev/null; arl_unlock_prefix' EXIT
 : > "$LOG" 2>/dev/null || { echo "gemini-sidecar: cannot write $LOG" >&2; exit 2; }
 
 finish() {
@@ -78,14 +78,35 @@ _arl_rules_match "$pats" "$paths" \
 command -v "$BIN" >/dev/null 2>&1 || did_not_run "'$BIN' is not on PATH"
 PY="$(arl_pick_python)" || did_not_run "no working Python (set ARL_PYTHON)"
 case "$MAX_BYTES" in ''|*[!0-9]*) did_not_run "ARL_GEMINI_SIDECAR_MAX_BYTES is not a whole number" ;; esac
-EXTRA="$(arl_with_repo_rules "$EXTRA" "$DIFF" "$REPO" 2>>"$LOG")" \
+# The repository's rules on their own, so a change to them alone can be told
+# apart from a change to the caller's context.
+REPO_RULES="$(arl_with_repo_rules "" "$DIFF" "$REPO" 2>>"$LOG")" \
   || did_not_run "the repository review rules could not be read"
 
 tmp="$(mktemp -d)"; chmod 700 "$tmp"
-state_root="${ARL_GEMINI_STATE_DIR:-${XDG_CACHE_HOME:-${HOME:-}/.cache}/arl/gemini}"
-ARL_LENS_DATA="$ARL_LENS_DATA" ARL_LENS_UI="$ARL_LENS_UI" ARL_EXTRA="$EXTRA" ARL_RULES="$ARL_LENS_RULES" \
+
+# Re-review state belongs to one review at a time. A second review of the same
+# key while one runs neither reads nor writes it: it reviews in full, so two
+# versions can never be saved as one. A lock left by a crash only costs full
+# reviews until it is removed; the log names it.
+key="${ARL_REVIEW_KEY:-}"; sdir=""; key_note=""
+if [ -n "$key" ]; then
+  state_root="${ARL_GEMINI_STATE_DIR:-${XDG_CACHE_HOME:-${HOME:-}/.cache}/arl/gemini}"
+  sdir="$("$PY" "$here/gemini_sidecar.py" state-dir --root "$state_root" --key "$key" 2>>"$LOG")" \
+    || did_not_run "could not name the state folder for key $key"
+  mkdir -p "$state_root" 2>>"$LOG"
+  if mkdir "$sdir.lock" 2>/dev/null; then
+    key_lock="$sdir.lock"
+  else
+    key_note="another review of this key holds $sdir.lock; full review, state left alone (remove the lock if no review is running)"
+    key=""; sdir=""
+  fi
+fi
+
+ARL_LENS_DATA="$ARL_LENS_DATA" ARL_LENS_UI="$ARL_LENS_UI" ARL_EXTRA="$EXTRA" ARL_REPO_RULES="$REPO_RULES" \
+ARL_RULES="$ARL_LENS_RULES" \
   "$PY" "$here/gemini_sidecar.py" prepare --diff "$DIFF" --repo "$REPO" --work "$tmp/w" \
-    --state-root "$state_root" --key "${ARL_REVIEW_KEY:-}" --max-bytes "$MAX_BYTES" 2>>"$LOG" \
+    --state-root "${state_root:-}" --key "$key" --max-bytes "$MAX_BYTES" --model "$MODEL" 2>>"$LOG" \
   || did_not_run "could not build the request"
 
 plan="$tmp/w/plan.env"
@@ -96,6 +117,7 @@ nparts="$(field part | wc -l | tr -d ' ')"
   printf 'gemini sidecar: model %s, mode: %s, repo_dir holds the %s of the change, %s request(s)\n' \
     "$MODEL" "$mode" "$(field orientation | head -1)" "$nparts"
   [ -n "${ARL_REVIEW_KEY:-}" ] && printf 'review key: %s\n' "$ARL_REVIEW_KEY"
+  [ -n "$key_note" ] && printf 'note: %s\n' "$key_note"
   field note | sed 's/^/note: /'
 } >> "$LOG"
 
@@ -167,11 +189,10 @@ else
 fi
 
 # Remember this version only when every part was reviewed, so a failed or
-# partial run is never the base of the next delta.
-sdir="$(field state_dir | head -1)"
-if [ -z "$failures" ] && [ -n "$sdir" ]; then
+# partial run is never the base of the next delta, and only under the key's lock.
+if [ -z "$failures" ] && [ -n "$key_lock" ]; then
   "$PY" "$here/gemini_sidecar.py" save-state --state-dir "$sdir" --diff "$DIFF" \
-    --response "$combined" --status "$final" 2>>"$LOG" \
+    --response "$combined" --status "$final" --meta "$tmp/w/meta.json" 2>>"$LOG" \
     || printf 'note: could not save re-review state in %s\n' "$sdir" >> "$LOG"
 fi
 finish "$final"

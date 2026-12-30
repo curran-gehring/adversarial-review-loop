@@ -297,12 +297,28 @@ carry_case rules "$work/v1.diff" "$work/v1.diff" ARL_RULES_FILE="$work/rules.md"
 [ "$(calls)" -eq 1 ] && allin | grep -q 'UNCHANGED_HUNK_MARKER' && allin | grep -q RULES_MARKER \
   && ok "changed rules mean a full review" || bad "changed rules did not force a full review"
 # Same change on a base that moved under a touched file: a fresh, full review.
-movedbase="$work/movedbase"; cp -r "$repo" "$movedbase"
-printf -- '-- BASE_MOVED_MARKER\nCREATE TABLE b (id int);\n' > "$movedbase/db/002_more.sql"
-newcalls mb-1; run_sidecar "$work/mb-1" "$work/v1.diff" ARL_REVIEW_KEY=carry-mb
+# The hunk has context on both sides, so it still applies after line 10 changes.
+mbrepo="$work/mbrepo"; mkdir -p "$mbrepo/db"
+for i in $(seq 1 10); do printf 'SELECT %s;\n' "$i"; done > "$mbrepo/db/003_mb.sql"
+cat > "$work/mb.diff" <<'DIFF'
+diff --git a/db/003_mb.sql b/db/003_mb.sql
+--- a/db/003_mb.sql
++++ b/db/003_mb.sql
+@@ -2,5 +2,6 @@
+ SELECT 2;
+ SELECT 3;
+ SELECT 4;
++SELECT MB_HUNK_MARKER;
+ SELECT 5;
+ SELECT 6;
+DIFF
+movedbase="$work/movedbase"; cp -r "$mbrepo" "$movedbase"
+sed -i 's/^SELECT 10;$/SELECT BASE_MOVED_MARKER;/' "$movedbase/db/003_mb.sql"
+newcalls mb-1
+( cd "$work" && ARL_REVIEW_KEY=carry-mb bash "$sidecar" "$work/mb.diff" "$work/mb-1" "test context" "$mbrepo" ) >/dev/null 2>&1
 newcalls mb-2
-( cd "$work" && ARL_REVIEW_KEY=carry-mb bash "$sidecar" "$work/v1.diff" "$work/mb-2" "test context" "$movedbase" ) >/dev/null 2>&1
-[ "$(calls)" -eq 1 ] && allin | grep -q 'UNCHANGED_HUNK_MARKER' \
+( cd "$work" && ARL_REVIEW_KEY=carry-mb bash "$sidecar" "$work/mb.diff" "$work/mb-2" "test context" "$movedbase" ) >/dev/null 2>&1
+[ "$(calls)" -eq 1 ] && allin | grep -q 'MB_HUNK_MARKER' \
   && ok "a base that moved under a touched file means a full review" \
   || bad "a moved base was carried or reviewed as a delta ($(calls) calls)"
 grep -q 'base of the change moved' "$work/mb-2.gemini-sidecar.log" \

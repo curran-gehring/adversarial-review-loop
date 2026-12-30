@@ -214,12 +214,16 @@ What it does differently from a Gemini lens:
   the diff holds it. `gemini_sidecar.py` decides this by rule. No model picks what
   Gemini sees, so its view stays independent.
 - **Delta re-reviews.** With `ARL_REVIEW_KEY` (for example `repo#PR`), the last reviewed
-  diff and Gemini's reply are kept under `~/.cache/arl/gemini/<key>/`
-  (`ARL_GEMINI_STATE_DIR` moves it). The next review of that key gets only the
-  interdiff, built by applying both versions to a copy of `repo_dir`, plus its earlier
-  findings to confirm one by one. If the interdiff cannot be built, the log says why and
-  the review is full. An unchanged head carries the last verdict with no call. No key,
-  or no saved state, means a full review. Delete the key's folder to start over.
+  diff, Gemini's reply and its verdict are kept in one file,
+  `~/.cache/arl/gemini/<key>/state.json` (`ARL_GEMINI_STATE_DIR` moves the folder),
+  replaced whole, and only by a run that holds the key's lock. The next review of that
+  key gets only the interdiff, built by applying both versions to a copy of `repo_dir`
+  and comparing whole file text and modes, plus its earlier findings to confirm one by
+  one. It falls back to a full review, and the log says why, when the interdiff cannot
+  be built, the briefs, repository rules or model changed, the base moved under a file
+  the change touches, or another review of the key is running. A head with nothing
+  changed carries the last verdict with no call, if the context is also the same. No
+  key, or no saved state, means a full review. Delete the key's folder to start over.
 - **Path gating.** It runs only when the diff touches a data-risk path: migrations, SQL,
   schema and models, parsing and serialization, sync
   (`ARL_GEMINI_SIDECAR_PATHS_DEFAULT` in `lenses.sh`; `ARL_GEMINI_SIDECAR_PATHS`
