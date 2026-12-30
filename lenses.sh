@@ -34,9 +34,11 @@ ARL_LENS_RULES="Read ONLY the files this diff touches; do NOT explore unrelated 
 # crosses "/". ARL_GEMINI_SIDECAR_PATHS replaces the whole list.
 ARL_GEMINI_SIDECAR_PATHS_DEFAULT="*migration* *Migration* *migrate* *alembic* *.sql *schema* *Schema* *models* *model.* *Model.* *entity* *Entity* *serializ* *Serializ* *parse* *Parse* *parser* *Parser* *codable* *Codable* *decode* *Decode* *encode* *Encode* *sync* *Sync* *.prisma *dto.* *DTO*"
 
-# Origin owners whose repos get the Gemini sidecar by default (Curran
-# 2026-12-30: personal repos on, tuckermilling off).
-ARL_GEMINI_SIDECAR_OWNERS="curran-gehring"
+# Origin owners whose repos get the Gemini sidecar by default. Empty: off
+# everywhere until Curran turns it on (2026-12-30, "ask me first"). The agy
+# session must first be held to reading and searching the repo copy, as the
+# other reviewers will be. tuckermilling stays off even then.
+ARL_GEMINI_SIDECAR_OWNERS="${ARL_GEMINI_SIDECAR_OWNERS:-}"
 
 # arl_gemini_sidecar_decision <repo_dir> — print "on: <why>" or "off: <why>",
 # and succeed only for on. ARL_GEMINI_SIDECAR=1 or 0 always wins. Otherwise the
@@ -82,7 +84,11 @@ arl_gemini_sidecar_decision() {
   for _arl_o in $ARL_GEMINI_SIDECAR_OWNERS; do
     [ "$_arl_lc" = "$_arl_o" ] && { echo "on: $_arl_from owner $_arl_owner is personal"; return 0; }
   done
-  echo "off: $_arl_from owner $_arl_owner is not personal (set ARL_GEMINI_SIDECAR=1 to run it)"
+  if [ -z "$ARL_GEMINI_SIDECAR_OWNERS" ]; then
+    echo "off: no owner gets the sidecar by default (ARL_GEMINI_SIDECAR_OWNERS is empty); $_arl_from owner $_arl_owner; set ARL_GEMINI_SIDECAR=1 for one run"
+    return 1
+  fi
+  echo "off: $_arl_from owner $_arl_owner is not in ARL_GEMINI_SIDECAR_OWNERS (set ARL_GEMINI_SIDECAR=1 to run it)"
   return 1
 }
 

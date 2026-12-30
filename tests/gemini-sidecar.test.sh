@@ -260,7 +260,8 @@ grep -c '^VERDICT' "$out.data.log" | grep -q '^1$' \
 # --- 9b. on by default for personal repos, off for the org --------------------
 # Owner of origin: curran-gehring is personal; tuckermilling (and anything else)
 # is not. ARL_GEMINI_SIDECAR=0/1 always wins; an owner that cannot be read is off.
-decide() { ( cd "$work" && env "$@" bash -c '. "$1/lenses.sh"; arl_gemini_sidecar_decision "$2"' _ "$here/.." "$repo_arg" ); }
+# The owner checks name the owners list; by default it is empty (next block).
+decide() { ( cd "$work" && env ARL_GEMINI_SIDECAR_OWNERS=curran-gehring "$@" bash -c '. "$1/lenses.sh"; arl_gemini_sidecar_decision "$2"' _ "$here/.." "$repo_arg" ); }
 mkrepo() {   # mkrepo <dir> <origin url or "">
   rm -rf "$1"; cp -r "$repo" "$1"; git -C "$1" init -q
   [ -n "$2" ] && git -C "$1" remote add origin "$2"
@@ -307,10 +308,18 @@ repo_arg="$work/personal/extract"; got="$(decide)" && bad "a folder inside a per
   || ok "a folder inside another checkout is off: $got"
 rm -rf "$work/personal/extract"
 
+# Off everywhere by default (Curran 2026-12-30: ask him before turning Gemini
+# on), until the owners list names someone.
 newcalls dp; out="$work/dp"
 ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$work/personal" > "$out.stdout" 2>&1
-[ "$(calls)" -eq 1 ] && ok "a personal repo gets the sidecar by default" \
+[ "$(calls)" -eq 0 ] && ok "even a personal repo gets no sidecar by default" \
   || bad "a personal repo made $(calls) agy calls by default"
+grep -q '^GEMINI_SIDECAR: OFF -- .*ARL_GEMINI_SIDECAR_OWNERS' "$out.gemini-sidecar.log" 2>/dev/null \
+  && ok "the log says no owner is on by default" || bad "no default-off reason: $(cat "$out.gemini-sidecar.log" 2>/dev/null)"
+newcalls dpo; out="$work/dpo"
+ARL_GEMINI_SIDECAR_OWNERS=curran-gehring ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$work/personal" > /dev/null 2>&1
+[ "$(calls)" -eq 1 ] && ok "a personal repo runs it once its owner is listed" \
+  || bad "a listed owner made $(calls) agy calls"
 newcalls do; out="$work/do"
 ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$work/org" > "$out.stdout" 2>&1
 [ "$(calls)" -eq 0 ] && ok "an org repo gets no sidecar by default" || bad "an org repo called agy by default"

@@ -110,8 +110,8 @@ done
 unset IFS
 
 # The Gemini sidecar (gemini-sidecar.sh) runs beside the lenses: one agy call
-# for the data and ui briefs, trimmed context, only for data-risk paths. On by
-# default for personal repos, off for the org's; ARL_GEMINI_SIDECAR=0/1 wins
+# for the data and ui briefs, trimmed context, only for data-risk paths. Off by
+# default (no owner listed); ARL_GEMINI_SIDECAR=0/1 wins
 # (arl_gemini_sidecar_decision in lenses.sh). When off, its log says why.
 sidecar_why="$(arl_gemini_sidecar_decision "$REPO")" && sidecar_on=1 || sidecar_on=0
 if [ "$sidecar_on" = 1 ]; then

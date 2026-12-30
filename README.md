@@ -140,7 +140,7 @@ different reviewer needs only to honor the `VERDICT:` contract.
 | `fanout-review.sh` | Model-aware 3-lens parallel review (correctness / data / ui). Claude primary → Codex fan-out; Codex primary → Claude fan-out. APPROVE iff all three approve. |
 | `openrouter-fanout-review.sh` | Same 3 lenses against any OpenRouter-hosted model, for a reviewer outside both the Claude and Codex families. Select with `ARL_FANOUT_BACKEND=openrouter`; requires `OPENROUTER_API_KEY` (or `ARL_PROXY_TOKEN` behind the review proxy, see `openrouter-proxy/`) and `ARL_OPENROUTER_MODEL` (exact slug, no default). Inlines touched-file contents since HTTP cannot read the repo. Fails closed on transport error, non-200, unparseable body, or a missing `VERDICT:` line. |
 | `gemini-fanout-review.sh` | Same 3 lenses on Gemini via the Antigravity CLI (`agy`), billed to the Google AI Pro/Ultra subscription rather than per token. Select with `ARL_FANOUT_BACKEND=gemini`; tune with `ARL_GEMINI_MODEL` (default `gemini-3.1-pro-high`; `agy models` lists ids). Sends the prompt as stream-json on **stdin**, never argv — `agy -p` takes its prompt as an argument and Windows caps a command line near 32 KB. Inlines touched-file contents since it runs without tool permissions. Fails closed on non-zero exit, a non-`SUCCESS` result status, or a missing `VERDICT:` line. Note: `gemini` (Gemini CLI) itself is **not** usable here — Google cut individual plans off on 2026-06-18 and it now answers OAuth with `IneligibleTierError`/`UNSUPPORTED_CLIENT`. |
-| `gemini-sidecar.sh` | **Low-usage Gemini reviewer**, run by `panel-review.sh` beside the normal panel: on by default for personal repos, off for the org's, `ARL_GEMINI_SIDECAR=0/1` wins. One agy call covers the data and ui briefs, with trimmed context, and only for data-risk paths. Its REJECT counts; agy failing to run does not. See [the section below](#gemini-sidecar). `gemini_sidecar.py` is its deterministic helper: the trimming and the request. |
+| `gemini-sidecar.sh` | **Low-usage Gemini reviewer**, run by `panel-review.sh` beside the normal panel: off by default (`ARL_GEMINI_SIDECAR=1` runs it, `ARL_GEMINI_SIDECAR_OWNERS` names owners to run it for). One agy call covers the data and ui briefs, with trimmed context, and only for data-risk paths. Its REJECT counts; agy failing to run does not. See [the section below](#gemini-sidecar). `gemini_sidecar.py` is its deterministic helper: the trimming and the request. |
 | `gate.sh` | **The gate's entry point.** Picks the panel and the runner, then hands off. `ARL_GATE=panel` (default) puts every lens on the family opposite the author (see below); `nocodex` drops to an all-OpenRouter panel that keeps two model families, for when the ChatGPT subscription is out of usage (an empty `~/.arl-nocodex` turns it on for every gate run on that machine, including agents already running, unless `ARL_GATE` or `ARL_PANEL` is set; it costs OpenRouter credit, so delete the file once codex is back); `single` puts all three lenses on one model, picked to be a *different* family from the author (Claude author → codex reviewer, codex author → Claude reviewer); `ARL_FORCE_CODEX_FANOUT=1` pins codex. The only per-host difference is the default repo_dir, supplied as `ARL_DEFAULT_REPO` by a thin `~/fanout-review.sh` shim, so both machines run identical gate logic. |
 | `lenses.sh` | Shared correctness/data/ui lens prompts + VERDICT rules, **and the shared safety preamble** (`arl_abs`, `arl_pick_python`), sourced by every backend so neither the wording nor the argument handling can drift between them. `arl_abs` makes the diff and out-prefix absolute before any backend cds to the repo — a relative diff read after that cd yields an EMPTY review that a model can APPROVE. `arl_pick_python` picks an interpreter that actually *runs*, since Windows' `python3` is an App Execution Alias that resolves and then fails to launch. `arl_with_repo_rules` adds the sections of the repo's `REVIEW-RULES.md` that match the diff's paths to every lens prompt (format in `docs/protocol.md`). |
 | `claude-fanout-review.sh` | Subscription-only Claude reviewer fan-out used when Codex is the primary coder. Scrubs `ANTHROPIC_API_KEY` and never uses `--bare`. |
@@ -180,8 +180,8 @@ The numbered checks in the data and ui briefs (`lenses.sh`) are the defects it c
 and Codex approved; [docs/gemini-blind-spots.md](docs/gemini-blind-spots.md) has the
 study. The numbered checks in the correctness brief are the defects Codex caught and
 Claude approved, and the reverse; [docs/reviewer-blind-spots.md](docs/reviewer-blind-spots.md)
-has that study. To add a Gemini lens to one review, name it in `ARL_PANEL`. Personal
-repos also get the low-usage Gemini sidecar by default (below).
+has that study. To add a Gemini lens to one review, name it in `ARL_PANEL`, or run the
+low-usage Gemini sidecar (below) with `ARL_GEMINI_SIDECAR=1`.
 
 Set `ARL_PRIMARY_MODEL=claude` or `codex` explicitly. Otherwise the gate detects
 Codex environment markers and falls back to Claude authorship. `ARL_CODEX_MODEL`
@@ -200,17 +200,19 @@ can. The panel itself does not change.
 When it runs (`arl_gemini_sidecar_decision` in `lenses.sh`):
 
 - `ARL_GEMINI_SIDECAR=1` runs it and `ARL_GEMINI_SIDECAR=0` does not, whatever the repo.
-- Otherwise the owner decides: on for `curran-gehring` (`ARL_GEMINI_SIDECAR_OWNERS`),
-  off for `tuckermilling` and every other owner. The owner is `ARL_REPO_OWNER` when the
+- Otherwise the owner decides: on only for an owner listed in
+  `ARL_GEMINI_SIDECAR_OWNERS`, which is **empty by default, so the sidecar is off
+  everywhere** until Curran turns it on. It was on for `curran-gehring` from
+  2026-12-30 (b3af34c) until agy's tool access came to light: agy starts in
+  `always-proceed` mode with shell, file-write and network tools, and the session must
+  first be held to reading the repo copy. `tuckermilling` stays off. The owner is `ARL_REPO_OWNER` when the
   caller names it, else the owner in `repo_dir`'s `origin` URL.
 - An owner that cannot be read is off, and its log says why: `repo_dir` is not a git
   checkout (a `git archive` extract: name the owner with `ARL_REPO_OWNER`), is a folder
   inside another checkout, has no `origin`, or an `origin` with no owner in it.
 
 ```sh
-~/fanout-review.sh change.diff out/fan "context" /c/Dev/FirstWord           # personal: on
-ARL_REPO_OWNER=curran-gehring ~/fanout-review.sh change.diff out/fan "context" /tmp/base
-ARL_GEMINI_SIDECAR=0 ~/fanout-review.sh change.diff out/fan "context" /c/Dev/FirstWord
+ARL_GEMINI_SIDECAR=1 ~/fanout-review.sh change.diff out/fan "context" /c/Dev/FirstWord
 ```
 
 What it does differently from a Gemini lens:
