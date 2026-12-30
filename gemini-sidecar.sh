@@ -48,6 +48,7 @@ BIN="${ARL_GEMINI_BIN:-agy}"
 MODEL="${ARL_GEMINI_MODEL:-gemini-4-neon-high}"
 TIMEOUT="${ARL_GEMINI_TIMEOUT:-15m}"
 MAX_BYTES="${ARL_GEMINI_SIDECAR_MAX_BYTES:-300000}"
+CAP=15   # lookups a review may make; gemini_sidecar.py's prompt states the same
 
 DIFF="$(arl_abs "$DIFF")"
 OUT="$(arl_abs "$OUT")"
@@ -79,7 +80,7 @@ pats="${ARL_GEMINI_SIDECAR_PATHS:-$ARL_GEMINI_SIDECAR_PATHS_DEFAULT}"
 _arl_rules_match "$pats" "$paths" \
   || finish "SKIPPED -- Gemini reviewer skipped: the diff touches no data-risk path (ARL_GEMINI_SIDECAR_PATHS)"
 
-command -v "$BIN" >/dev/null 2>&1 || did_not_run "'$BIN' is not on PATH"
+BIN_PATH="$(command -v "$BIN" 2>/dev/null)" || did_not_run "'$BIN' is not on PATH"
 PY="$(arl_pick_python)" || did_not_run "no working Python (set ARL_PYTHON)"
 case "$MAX_BYTES" in ''|*[!0-9]*) did_not_run "ARL_GEMINI_SIDECAR_MAX_BYTES is not a whole number" ;; esac
 REPO_RULES="$(arl_with_repo_rules "" "$DIFF" "$REPO" 2>>"$LOG")" \
@@ -88,7 +89,7 @@ REPO_RULES="$(arl_with_repo_rules "" "$DIFF" "$REPO" 2>>"$LOG")" \
 ARL_LENS_DATA="$ARL_LENS_DATA" ARL_LENS_UI="$ARL_LENS_UI" ARL_EXTRA="$EXTRA" ARL_REPO_RULES="$REPO_RULES" \
 ARL_RULES="$ARL_LENS_RULES" \
   "$PY" "$here/gemini_sidecar.py" prepare --diff "$DIFF" --repo "$REPO" --work "$tmp/w" \
-    --max-bytes "$MAX_BYTES" 2>>"$LOG" \
+    --max-bytes "$MAX_BYTES" --workspace "$tmp/ws" 2>>"$LOG" \
   || did_not_run "could not build the request"
 
 plan="$tmp/w/plan.env"
@@ -97,33 +98,44 @@ nparts="$(field part | wc -l | tr -d ' ')"
 {
   printf 'gemini sidecar: model %s, full review, repo_dir holds the %s of the change, %s request(s)\n' \
     "$MODEL" "$(field orientation | head -1)" "$nparts"
+  field workspace_note | sed 's/^/workspace: /'
   field note | sed 's/^/note: /'
 } >> "$LOG"
 
 [ "$nparts" -gt 0 ] || did_not_run "the request came out empty"
 
 # --- one agy call per part, in turn --------------------------------------------
-k=0; rejects=""; failures=""; approvals=0
+k=0; rejects=""; failures=""; approvals=0; stopped=""
 usage_all="$tmp/usage.txt"; : > "$usage_all"
 while IFS= read -r part; do
   k=$((k + 1))
   body="$tmp/out.$k.ndjson"; resp="$tmp/resp.$k.txt"; err="$tmp/err.$k.txt"
-  ws="$tmp/ws.$k"; mkdir "$ws"
-  # An empty directory of its own, never the repo: started in the repo, agy
-  # tries to run the tests and the turn ends with no review (agy 1.3.3).
-  rc=0
-  ( cd "$ws" && "$BIN" --model "$MODEL" --print-timeout "$TIMEOUT" \
-        --input-format stream-json --output-format stream-json \
-        < "$part" > "$body" 2> "$err" ) || rc=$?
-  parsed="$("$PY" "$here/gemini_sidecar.py" parse --stream "$body" --response "$resp" 2>>"$LOG")" \
-    || parsed="status=UNPARSEABLE"
+  # agy_run.py starts agy confined (the settings proven on agy 1.6.6) in the
+  # curated copy, and kills it on a read outside the copy, any tool beyond
+  # reading and searching, or more lookups than the cap. Its status lines,
+  # not agy's exit code, decide: agy can exit 0 on a turn that failed.
+  parsed="$("$PY" "$here/agy_run.py" run --bin "$BIN_PATH" --model "$MODEL" --timeout "$TIMEOUT" \
+      --workspace "$tmp/ws" --home "${HOME:-}" --stdin "$part" --stream "$body" --response "$resp" \
+      --cap "$CAP" 2> "$err")" || parsed="status=UNPARSEABLE"
   status="$(printf '%s\n' "$parsed" | sed -n 's/^status=//p')"
   usage="$(printf '%s\n' "$parsed" | sed -n 's/^usage=//p')"
+  rc="$(printf '%s\n' "$parsed" | sed -n 's/^exit=//p')"
+  violation="$(printf '%s\n' "$parsed" | sed -n 's/^violation=//p')"
   printf '\n=== part %s/%s ===\n' "$k" "$nparts" >> "$LOG"
   [ -f "$resp" ] && sed -E 's/^([[:space:]]*)(VERDICT|GEMINI_)/| \1\2/' "$resp" >> "$LOG"
   printf '\nGEMINI_USAGE part %s/%s: %s\n' "$k" "$nparts" "${usage:-no usage event}" >> "$LOG"
+  dt="$(printf '%s\n' "$parsed" | sed -n 's/^denied_tools=//p')"
+  printf 'GEMINI_LOOKUPS part %s/%s: used=%s denied=%s cap=%s%s\n' "$k" "$nparts" \
+    "$(printf '%s\n' "$parsed" | sed -n 's/^lookups=//p')" "$(printf '%s\n' "$parsed" | sed -n 's/^denied=//p')" \
+    "$CAP" "${dt:+ (refused: $dt)}" >> "$LOG"
   [ -n "$usage" ] && printf '%s\n' "$usage" >> "$usage_all"
 
+  if [ -n "$violation" ]; then
+    printf 'GEMINI_SIDECAR_ALERT: agy was stopped and its review discarded: %s\n' "$violation" >> "$LOG"
+    printf 'gemini-sidecar: ALERT: %s\n' "$violation" >&2
+    stopped="${stopped:+$stopped; }part $k/$nparts: $violation"
+    continue
+  fi
   if [ "$status" != SUCCESS ]; then
     why="agy status ${status:-<none>}, exit $rc"
     e="$(printf '%s\n' "$parsed" | sed -n 's/^error=//p')"
@@ -150,8 +162,14 @@ if [ -s "$usage_all" ]; then
     "$usage_all" >> "$LOG"
 fi
 
+# A part the watcher stopped is no review: its verdict was discarded above. A
+# REJECT from a part that finished cleanly still counts (each part is its own
+# agy session); with none, the stopped part means the reviewer did not run.
 if [ -n "$rejects" ]; then
   final="REJECT -- $rejects"
+  [ -n "$stopped" ] && printf 'note: a REJECT from a clean part stands although agy was stopped in: %s\n' "$stopped" >> "$LOG"
+elif [ -n "$stopped" ]; then
+  did_not_run "agy was stopped: $stopped"
 elif [ -n "$failures" ]; then
   [ "$approvals" -gt 0 ] && failures="$failures (other parts approved)"
   did_not_run "$failures"

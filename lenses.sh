@@ -34,11 +34,12 @@ ARL_LENS_RULES="Read ONLY the files this diff touches; do NOT explore unrelated 
 # crosses "/". ARL_GEMINI_SIDECAR_PATHS replaces the whole list.
 ARL_GEMINI_SIDECAR_PATHS_DEFAULT="*migration* *Migration* *migrate* *alembic* *.sql *schema* *Schema* *models* *model.* *Model.* *entity* *Entity* *serializ* *Serializ* *parse* *Parse* *parser* *Parser* *codable* *Codable* *decode* *Decode* *encode* *Encode* *sync* *Sync* *.prisma *dto.* *DTO*"
 
-# Origin owners whose repos get the Gemini sidecar by default. Empty: off
-# everywhere until Curran turns it on (2026-12-30, "ask me first"). The agy
-# session must first be held to reading and searching the repo copy, as the
-# other reviewers will be. tuckermilling stays off even then.
-ARL_GEMINI_SIDECAR_OWNERS="${ARL_GEMINI_SIDECAR_OWNERS:-}"
+# Origin owners whose repos get the Gemini sidecar by default: Curran's own,
+# "now with new limits" (2026-12-30): agy is confined and watched by
+# agy_run.py, reads a curated copy, and an outside read is detected and the
+# run discarded, not prevented. tuckermilling stays off. Set to empty to turn
+# it off everywhere on a machine; unset means this default.
+ARL_GEMINI_SIDECAR_OWNERS="${ARL_GEMINI_SIDECAR_OWNERS-curran-gehring}"
 
 # arl_gemini_sidecar_decision <repo_dir> — print "on: <why>" or "off: <why>",
 # and succeed only for on. ARL_GEMINI_SIDECAR=1 or 0 always wins. Otherwise the

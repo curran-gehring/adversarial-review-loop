@@ -139,8 +139,9 @@ different reviewer needs only to honor the `VERDICT:` contract.
 | `review-gate.sh` | **Author-agnostic runner.** Reviews `HEAD` vs base with the fan-out and, on a unanimous APPROVE, writes a per-commit receipt. Any author runs this, then pushes. |
 | `fanout-review.sh` | Model-aware 3-lens parallel review (correctness / data / ui). Claude primary → Codex fan-out; Codex primary → Claude fan-out. APPROVE iff all three approve. |
 | `openrouter-fanout-review.sh` | Same 3 lenses against any OpenRouter-hosted model, for a reviewer outside both the Claude and Codex families. Select with `ARL_FANOUT_BACKEND=openrouter`; requires `OPENROUTER_API_KEY` (or `ARL_PROXY_TOKEN` behind the review proxy, see `openrouter-proxy/`) and `ARL_OPENROUTER_MODEL` (exact slug, no default). Inlines touched-file contents since HTTP cannot read the repo. Fails closed on transport error, non-200, unparseable body, or a missing `VERDICT:` line. |
-| `gemini-fanout-review.sh` | Same 3 lenses on Gemini via the Antigravity CLI (`agy`), billed to the Google AI Pro/Ultra subscription rather than per token. Select with `ARL_FANOUT_BACKEND=gemini`; tune with `ARL_GEMINI_MODEL` (default `gemini-3.1-pro-high`; `agy models` lists ids). Sends the prompt as stream-json on **stdin**, never argv — `agy -p` takes its prompt as an argument and Windows caps a command line near 32 KB. Inlines touched-file contents since it runs without tool permissions. Fails closed on non-zero exit, a non-`SUCCESS` result status, or a missing `VERDICT:` line. Note: `gemini` (Gemini CLI) itself is **not** usable here — Google cut individual plans off on 2026-06-18 and it now answers OAuth with `IneligibleTierError`/`UNSUPPORTED_CLIENT`. |
-| `gemini-sidecar.sh` | **Low-usage Gemini reviewer**, run by `panel-review.sh` beside the normal panel: off by default (`ARL_GEMINI_SIDECAR=1` runs it, `ARL_GEMINI_SIDECAR_OWNERS` names owners to run it for). One agy call covers the data and ui briefs, with trimmed context, and only for data-risk paths. Its REJECT counts; agy failing to run does not. See [the section below](#gemini-sidecar). `gemini_sidecar.py` is its deterministic helper: the trimming and the request. |
+| `gemini-fanout-review.sh` | Same 3 lenses on Gemini via the Antigravity CLI (`agy`), billed to the Google AI Pro/Ultra subscription rather than per token. Select with `ARL_FANOUT_BACKEND=gemini`; tune with `ARL_GEMINI_MODEL` (default `gemini-4-neon-high`; `agy models` lists ids). Sends the prompt as stream-json on **stdin**, never argv — `agy -p` takes its prompt as an argument and Windows caps a command line near 32 KB. Inlines touched-file contents, and starts agy through `agy_run.py` in an empty workspace, so a lens has nothing to read and a tool use stops it. Fails closed on non-zero exit, a non-`SUCCESS` result status, or a missing `VERDICT:` line. Note: `gemini` (Gemini CLI) itself is **not** usable here — Google cut individual plans off on 2026-06-18 and it now answers OAuth with `IneligibleTierError`/`UNSUPPORTED_CLIENT`. |
+| `gemini-sidecar.sh` | **Low-usage Gemini reviewer**, run by `panel-review.sh` beside the normal panel: on by default for `curran-gehring` repos (`ARL_GEMINI_SIDECAR_OWNERS`), off for the org's, `ARL_GEMINI_SIDECAR=0/1` wins. One agy call covers the data and ui briefs, starting from trimmed context, with read and search over a curated copy of the repo, and only for data-risk paths. Its REJECT counts; agy failing to run does not. See [the section below](#gemini-sidecar). `gemini_sidecar.py` is its deterministic helper: the trimming, the curated copy and the request. |
+| `agy_run.py` | **The one way any Gemini reviewer starts agy.** Starts it with the settings proven to refuse writes, commands, URL fetches and MCP, plus read denies for known secret folders, and watches the event stream live: a read outside the workspace, any other tool that ran, a subagent, settings that did not take, or more than 15 lookups kills agy and discards the run. |
 | `gate.sh` | **The gate's entry point.** Picks the panel and the runner, then hands off. `ARL_GATE=panel` (default) puts every lens on the family opposite the author (see below); `nocodex` drops to an all-OpenRouter panel that keeps two model families, for when the ChatGPT subscription is out of usage (an empty `~/.arl-nocodex` turns it on for every gate run on that machine, including agents already running, unless `ARL_GATE` or `ARL_PANEL` is set; it costs OpenRouter credit, so delete the file once codex is back); `single` puts all three lenses on one model, picked to be a *different* family from the author (Claude author → codex reviewer, codex author → Claude reviewer); `ARL_FORCE_CODEX_FANOUT=1` pins codex. The only per-host difference is the default repo_dir, supplied as `ARL_DEFAULT_REPO` by a thin `~/fanout-review.sh` shim, so both machines run identical gate logic. |
 | `lenses.sh` | Shared correctness/data/ui lens prompts + VERDICT rules, **and the shared safety preamble** (`arl_abs`, `arl_pick_python`), sourced by every backend so neither the wording nor the argument handling can drift between them. `arl_abs` makes the diff and out-prefix absolute before any backend cds to the repo — a relative diff read after that cd yields an EMPTY review that a model can APPROVE. `arl_pick_python` picks an interpreter that actually *runs*, since Windows' `python3` is an App Execution Alias that resolves and then fails to launch. `arl_with_repo_rules` adds the sections of the repo's `REVIEW-RULES.md` that match the diff's paths to every lens prompt (format in `docs/protocol.md`). |
 | `claude-fanout-review.sh` | Subscription-only Claude reviewer fan-out used when Codex is the primary coder. Scrubs `ANTHROPIC_API_KEY` and never uses `--bare`. |
@@ -200,19 +201,18 @@ can. The panel itself does not change.
 When it runs (`arl_gemini_sidecar_decision` in `lenses.sh`):
 
 - `ARL_GEMINI_SIDECAR=1` runs it and `ARL_GEMINI_SIDECAR=0` does not, whatever the repo.
-- Otherwise the owner decides: on only for an owner listed in
-  `ARL_GEMINI_SIDECAR_OWNERS`, which is **empty by default, so the sidecar is off
-  everywhere** until Curran turns it on. It was on for `curran-gehring` from
-  2026-12-30 (b3af34c) until agy's tool access came to light: agy starts in
-  `always-proceed` mode with shell, file-write and network tools, and the session must
-  first be held to reading the repo copy. `tuckermilling` stays off. The owner is `ARL_REPO_OWNER` when the
-  caller names it, else the owner in `repo_dir`'s `origin` URL.
+- Otherwise the owner decides: on for an owner listed in `ARL_GEMINI_SIDECAR_OWNERS`,
+  `curran-gehring` by default (set it empty to turn the sidecar off everywhere on a
+  machine). `tuckermilling` stays off. The owner is `ARL_REPO_OWNER` when the caller
+  names it, else the owner in `repo_dir`'s `origin` URL.
 - An owner that cannot be read is off, and its log says why: `repo_dir` is not a git
   checkout (a `git archive` extract: name the owner with `ARL_REPO_OWNER`), is a folder
   inside another checkout, has no `origin`, or an `origin` with no owner in it.
 
 ```sh
-ARL_GEMINI_SIDECAR=1 ~/fanout-review.sh change.diff out/fan "context" /c/Dev/FirstWord
+~/fanout-review.sh change.diff out/fan "context" /c/Dev/FirstWord     # personal: on
+ARL_REPO_OWNER=curran-gehring ~/fanout-review.sh change.diff out/fan "context" /tmp/base
+ARL_GEMINI_SIDECAR=0 ~/fanout-review.sh change.diff out/fan "context" /c/Dev/FirstWord
 ```
 
 What it does differently from a Gemini lens:
@@ -226,6 +226,14 @@ What it does differently from a Gemini lens:
   line numbers. A file under 300 lines goes whole; an added file is not repeated, since
   the diff holds it. `gemini_sidecar.py` decides this by rule. No model picks what
   Gemini sees, so its view stays independent.
+- **Read and search, nothing else.** Gemini gets the same kind of access as the other
+  reviewers: it may read and search the repository, at most 15 lookups, starting from
+  the trimmed context so most reviews need few. It works in a **curated copy** of
+  `repo_dir` at the change's current version: a checkout's tracked files (else all
+  files), leaving out `.agents/`, `.gemini/`, `GEMINI.md`, `AGENTS.md`, `.mcp.json` and
+  `mcp_config.json` (so agy never loads the repo's hooks, MCP servers, plugins or
+  rules), `.env` files, `.git` and files over 1 MB. The log's `workspace:` line says
+  what was left out, and `GEMINI_LOOKUPS` how many lookups each call used.
 - **Path gating.** It runs only when the diff touches a data-risk path: migrations, SQL,
   schema and models, parsing and serialization, sync
   (`ARL_GEMINI_SIDECAR_PATHS_DEFAULT` in `lenses.sh`; `ARL_GEMINI_SIDECAR_PATHS`
@@ -235,6 +243,49 @@ What it does differently from a Gemini lens:
 
 `repo_dir` may be checked out at the base of the change or at its head; the sidecar
 detects which by applying the diff forward or in reverse.
+
+### How agy is held, and what is left
+
+`agy_run.py` starts every Gemini reviewer (the sidecar and any `ARL_PANEL` Gemini lens)
+with `--sandbox --disable-slash-commands` and per-call `--settings`: `toolPermission`
+`request-review`, `allowNonWorkspaceAccess` false, the terminal sandbox on, no trusted
+workspaces, and deny rules for `write_file(*)`, `command(*)`, `unsandboxed(*)`,
+`read_url(*)`, `execute_url(*)` and `mcp(*)`, plus `read_file` denies for `~/.claude`,
+`~/.claude-tuckermilling`, `~/.codex`, `~/.gemini`, `~/.ssh`, `~/.aws`, `~/.config`,
+`~/.docker`, `~/.kube`, `~/.azure`, `~/.gnupg`, `~/codesign`, `~/.zshenv`, `~/.netrc`,
+`~/.npmrc`, `~/.pypirc`, `~/.git-credentials`, `~/OneDrive*/Backups`, gh's
+`AppData/Roaming/GitHub CLI`, and the Chrome, Edge, Brave, Firefox, Opera and Safari
+profiles and the macOS keychains. agy compares paths without a drive letter and with
+forward slashes, so the rules are written that way, in their own case and in lower
+case. Curran's own agy settings are not touched. On agy 1.6.6 this was proven with
+throwaway files: writes, commands (also when used to search or list), URL fetches (no
+request reached a local server), a workspace hook, and reads of a dummy file in a
+denied folder (by its path and in another case) were all refused, while reads in the
+workspace worked.
+
+The watcher reads agy's event stream as it arrives. A read or search that resolves
+outside the workspace, any tool other than reading and searching that ran, a subagent,
+settings that did not take (an init event without `permission_mode` request-review, or
+none), or more than 15 lookups: it kills agy, discards the review, logs
+`GEMINI_SIDECAR_ALERT` (`GEMINI_ALERT` for a lens), and reports "Gemini reviewer did not
+run: <reason>". A refused attempt is only counted. In a review split into parts, each
+part is its own agy session: a REJECT from a part that finished cleanly still counts
+when another part was stopped.
+
+What is still open, plainly:
+
+- **A read outside the copy is detected, not prevented.** agy's settings do not refuse
+  it (proven twice). The watcher kills agy as soon as the read is reported and keeps no
+  reply, but by then the model has read the file, so its content has reached Google.
+  The secret folders above are refused outright; anything else on the machine is not.
+- **Web search is not blocked.** No permission action covers `search_web`. The watcher
+  stops a run that uses it, after the query was sent.
+- **`.env` files outside the copy** cannot be named in a rule (rules take folders and
+  files, not name patterns). The copy leaves them out; one read elsewhere is caught as
+  an outside read.
+- agy still starts with its full tool list and the plugins Curran installed for himself;
+  the deny rules and the watcher are what hold it. A separate OS account for reviews
+  would make reads a real boundary; that comes later.
 
 Its log is `<out_prefix>.gemini-sidecar.log`, ending in one `GEMINI_SIDECAR:` line:
 `APPROVE`, `REJECT -- <reason>`, `SKIPPED -- ...`, `OFF -- <why>` or

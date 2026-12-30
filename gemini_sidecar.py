@@ -10,7 +10,6 @@ Subcommands:
   trim --diff D --head DIR          print the trimmed context for D's hunks,
                                     read from the current versions under DIR
   prepare ...                       build the review's request(s) and plan.env
-  parse --stream S --response R     read one agy stream-json reply
 """
 import argparse
 import ast
@@ -383,16 +382,23 @@ def materialize(diff, repo, work, paths):
 
 # --- the request ----------------------------------------------------------------
 
+LOOKUP_CAP = 15   # agy_run.py's default cap; the prompt states it
+
+
 def header():
     env = os.environ
     parts = [
         "You are the data and the ui lenses of a parallel adversarial code review, "
         "both in this one pass.",
-        "You have no tools in this review: you cannot run commands or tests, open files, or "
-        "search, and there is no workspace. Everything you get is inlined below: the diff, and "
-        "the code around every change in its current version, line-numbered (the enclosing "
-        "function or class, or 80 lines either side; a short file is whole). Review that text "
-        "and answer in text alone.",
+        "Below are the diff and the code around every change in its current version, "
+        "line-numbered (the enclosing function or class, or 80 lines either side; a short file "
+        "is whole). Start from that. Your workspace is a copy of the repository at the change's "
+        "current version, paths relative to its root, and you may read and search it with "
+        "read_file, grep_search, find_by_name and list_dir when the text below is not enough: a "
+        "caller, a definition, a schema. Look up only what a finding needs, at most %d "
+        "lookups; past that the review is stopped. Nothing outside the workspace is yours to "
+        "read: reading outside it stops the review. You cannot run commands or tests, write "
+        "files, or use the web or a browser; those are refused." % LOOKUP_CAP,
         "DATA BRIEF. " + env.get("ARL_LENS_DATA", ""),
         "UI BRIEF. " + env.get("ARL_LENS_UI", ""),
         "Work through both briefs and all of their numbered checks. Label each finding [data] "
@@ -445,6 +451,95 @@ def build_prompt(head_text, part, k, n):
     return "\n\n".join(pieces)
 
 
+# What never goes into the copy Gemini reads. agy loads hooks, MCP servers,
+# plugins and agents from a workspace's .agents/ (and older tools .gemini/),
+# and rule files into the model's context; a diff must not be able to ship
+# any of them into the reviewer. .env files hold secrets; .git and big files
+# are bulk a reviewer does not need.
+CONFIG_DIRS = {".agents", ".gemini"}
+BULK_DIRS = {".git"}
+WALK_ONLY_DIRS = {"node_modules", ".venv", "venv", "__pycache__", ".gradle", ".next", ".idea"}
+CONFIG_NAMES = {"gemini.md", "agents.md", ".mcp.json", "mcp_config.json"}
+MAX_COPY_BYTES = 1024 * 1024
+
+
+def _leave_out(rel, size, walking):
+    """Why rel stays out of the copy, or None. Names compare in lower case:
+    Windows and macOS file systems ignore case, so agy would find .Agents/ or
+    Gemini.md there just the same."""
+    parts = rel.lower().split("/")
+    for d in parts[:-1]:
+        if d in CONFIG_DIRS:
+            return d + "/"
+        if d in BULK_DIRS:
+            return d + "/"
+        if walking and d in WALK_ONLY_DIRS:
+            return d + "/"
+    name = parts[-1]
+    if name in CONFIG_NAMES:
+        return name
+    if name == ".env" or name.startswith(".env."):
+        return ".env files"
+    if size is not None and size > MAX_COPY_BYTES:
+        return "files over 1 MB"
+    return None
+
+
+def _source_files(repo):
+    """(relative paths, how): a git checkout's tracked files when repo is the
+    top of one, else every file under it."""
+    env = _git_env(repo)
+    env.pop("GIT_CEILING_DIRECTORIES", None)
+    try:
+        pre = subprocess.run(["git", "-C", repo, "rev-parse", "--show-prefix"], env=env,
+                             capture_output=True, text=True)
+        if pre.returncode == 0 and pre.stdout.strip() == "":
+            ls = subprocess.run(["git", "-C", repo, "ls-files", "-z"], env=env, capture_output=True)
+            if ls.returncode == 0:
+                names = [n.decode("utf-8", "replace") for n in ls.stdout.split(b"\0") if n]
+                return names, "git-tracked files"
+    except OSError:
+        pass
+    out = []
+    for root, dirs, fnames in os.walk(repo):
+        dirs[:] = [d for d in dirs if not os.path.islink(os.path.join(root, d))]
+        for f in fnames:
+            out.append(os.path.relpath(os.path.join(root, f), repo).replace(os.sep, "/"))
+    return out, "all files"
+
+
+def curate(repo, head, files, dest):
+    """Copy repo_dir into dest for Gemini to read: its files at the change's
+    current version (the touched files from head), without agy config, .env
+    files, .git or big files. Returns (count, how, {reason: n})."""
+    names, how = _source_files(repo)
+    walking = how == "all files"
+    left, count = {}, 0
+    os.makedirs(dest, exist_ok=True)
+
+    def put(src, rel):
+        nonlocal count
+        if os.path.islink(src) or not os.path.isfile(src):
+            return
+        why = _leave_out(rel, os.path.getsize(src), walking)
+        if why:
+            left[why] = left.get(why, 0) + 1
+            return
+        d = os.path.join(dest, rel)
+        os.makedirs(os.path.dirname(d), exist_ok=True)
+        shutil.copyfile(src, d)
+        count += 1
+
+    touched = diff_paths(files)
+    for rel in names:
+        if rel not in touched:
+            put(os.path.join(repo, rel), rel)
+    for f in files:
+        if f.new and not f.deleted:
+            put(os.path.join(head, f.new), f.new)
+    return count, how, left
+
+
 def cmd_prepare(args):
     work = args.work
     os.makedirs(work, exist_ok=True)
@@ -454,6 +549,12 @@ def cmd_prepare(args):
     if orient == "unknown":
         notes.append("the diff applies to repo_dir neither forward nor in reverse; "
                      "file contents are shown as found in repo_dir")
+
+    ws_note = ""
+    if args.workspace:
+        count, how, left = curate(args.repo, head, files, args.workspace)
+        lo = ", ".join("%s (%d)" % (k, v) for k, v in sorted(left.items())) or "nothing"
+        ws_note = "curated copy of %d files from repo_dir (%s); left out: %s" % (count, how, lo)
 
     contexts = {id(f): trim([f], head) for f in files}
     head_text = header()
@@ -471,51 +572,12 @@ def cmd_prepare(args):
 
     with open(os.path.join(work, "plan.env"), "w", encoding="utf-8", newline="\n") as fh:
         fh.write("orientation=%s\n" % orient)
+        if ws_note:
+            fh.write("workspace_note=%s\n" % ws_note)
         for p in parts:
             fh.write("part=%s\n" % p)
         for note in notes:
             fh.write("note=%s\n" % note)
-    return 0
-
-
-def cmd_parse(args):
-    """Print status=, error= and usage lines for one agy stream; write the
-    reply to --response. The result event's status is the signal, not agy's
-    exit code: agy can exit 0 on a turn that failed."""
-    result, step_usage = None, []
-    for line in read_text(args.stream).splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            ev = json.loads(line)
-        except ValueError:
-            continue
-        if not isinstance(ev, dict):
-            continue
-        if ev.get("event") == "result":
-            result = ev.get("result") or {}
-        su = ev.get("step_update")
-        if isinstance(su, dict) and isinstance(su.get("usage"), dict):
-            step_usage.append(su["usage"])
-    keys = ("input_tokens", "output_tokens", "thinking_tokens", "cache_read_tokens", "total_tokens")
-    usage = result.get("usage") if isinstance(result, dict) else None
-    if not isinstance(usage, dict):
-        usage = {k: sum(int(u.get(k) or 0) for u in step_usage) for k in keys} if step_usage else None
-    out = []
-    if result is None:
-        out.append("status=NONE")
-    else:
-        out.append("status=%s" % (result.get("status") or "MISSING"))
-        err = result.get("error") or result.get("error_message") or ""
-        if err:
-            out.append("error=%s" % str(err).replace("\n", " ")[:300])
-    if usage:
-        out.append("usage=" + " ".join("%s=%d" % (k, int(usage.get(k) or 0)) for k in keys))
-    response = (result or {}).get("response") or ""
-    with open(args.response, "w", encoding="utf-8", newline="\n") as fh:
-        fh.write(response)
-    write_out("\n".join(out) + "\n")
     return 0
 
 
@@ -544,11 +606,8 @@ def main(argv):
     p.add_argument("--repo", required=True)
     p.add_argument("--work", required=True)
     p.add_argument("--max-bytes", type=int, required=True)
+    p.add_argument("--workspace", default="")
     p.set_defaults(fn=cmd_prepare)
-    p = sub.add_parser("parse")
-    p.add_argument("--stream", required=True)
-    p.add_argument("--response", required=True)
-    p.set_defaults(fn=cmd_parse)
     args = ap.parse_args(argv)
     return args.fn(args)
 
