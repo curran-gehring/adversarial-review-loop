@@ -109,11 +109,15 @@ for entry in $PANEL; do
 done
 unset IFS
 
-# The opt-in Gemini sidecar (gemini-sidecar.sh) runs beside the lenses: one
-# agy call for the data and ui briefs, trimmed context, a delta on a re-review
-# keyed by ARL_REVIEW_KEY, and only for data-risk paths. Off unless asked for.
-if [ "${ARL_GEMINI_SIDECAR:-}" = 1 ]; then
+# The Gemini sidecar (gemini-sidecar.sh) runs beside the lenses: one agy call
+# for the data and ui briefs, trimmed context, only for data-risk paths. On by
+# default for personal repos, off for the org's; ARL_GEMINI_SIDECAR=0/1 wins
+# (arl_gemini_sidecar_decision in lenses.sh). When off, its log says why.
+sidecar_why="$(arl_gemini_sidecar_decision "$REPO")" && sidecar_on=1 || sidecar_on=0
+if [ "$sidecar_on" = 1 ]; then
   "$here/gemini-sidecar.sh" "$DIFF" "$OUT" "$EXTRA" "$REPO" >/dev/null 2>&1 &
+else
+  printf 'GEMINI_SIDECAR: OFF -- %s\n' "${sidecar_why#off: }" > "$OUT.gemini-sidecar.log"
 fi
 
 # Launch each assigned lens on its own backend, all in parallel.
@@ -206,7 +210,7 @@ done
 # Anything else it reports (an approval, a skip, agy failing to run) adds no
 # verdict line, so the normal panel's verdict stands and nothing falls back to
 # metered OpenRouter.
-if [ "${ARL_GEMINI_SIDECAR:-}" = 1 ]; then
+if [ "$sidecar_on" = 1 ]; then
   sc="$(grep -E '^GEMINI_SIDECAR: ' "$OUT.gemini-sidecar.log" 2>/dev/null | tail -1)"
   case "$sc" in
     "GEMINI_SIDECAR: REJECT"*)
@@ -218,6 +222,8 @@ if [ "${ARL_GEMINI_SIDECAR:-}" = 1 ]; then
     "") sc="GEMINI_SIDECAR: DID-NOT-RUN -- Gemini reviewer did not run: it wrote no status line" ;;
   esac
   printf 'gemini sidecar: %s\n' "${sc#GEMINI_SIDECAR: }"
+else
+  printf 'gemini sidecar: OFF -- %s\n' "${sidecar_why#off: }"
 fi
 
 echo "FANOUT_DONE"

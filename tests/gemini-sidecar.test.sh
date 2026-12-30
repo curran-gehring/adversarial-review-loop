@@ -222,8 +222,11 @@ last_verdict() { grep -E '^[[:space:]]*VERDICT[[:space:]]*:' "$1" 2>/dev/null | 
 
 newcalls p0; out="$work/p0"
 ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$repo" > /dev/null 2>&1
-[ "$(calls)" -eq 0 ] && ok "the panel makes no Gemini call unless ARL_GEMINI_SIDECAR=1" \
-  || bad "the default panel called agy"
+[ "$(calls)" -eq 0 ] && ok "a repo_dir that is not a git checkout gets no Gemini call by default" \
+  || bad "the default panel called agy for an unknown owner"
+grep -q '^GEMINI_SIDECAR: OFF -- .*owner' "$out.gemini-sidecar.log" 2>/dev/null \
+  && ok "the log says the sidecar is off because the owner is unknown" \
+  || bad "no reason logged for an unknown owner: $(cat "$out.gemini-sidecar.log" 2>/dev/null)"
 
 newcalls p1; out="$work/p1"
 ARL_GEMINI_SIDECAR=1 ARL_STUB_RESPONSE='[data] rows lost\nVERDICT: REJECT -- rows lost' \
@@ -253,6 +256,73 @@ newcalls p3; out="$work/p3"
 ARL_GEMINI_SIDECAR=1 ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$repo" > /dev/null 2>&1
 grep -c '^VERDICT' "$out.data.log" | grep -q '^1$' \
   && ok "a Gemini APPROVE adds no verdict line" || bad "a Gemini APPROVE was appended"
+
+# --- 9b. on by default for personal repos, off for the org --------------------
+# Owner of origin: curran-gehring is personal; tuckermilling (and anything else)
+# is not. ARL_GEMINI_SIDECAR=0/1 always wins; an owner that cannot be read is off.
+decide() { ( cd "$work" && env "$@" bash -c '. "$1/lenses.sh"; arl_gemini_sidecar_decision "$2"' _ "$here/.." "$repo_arg" ); }
+mkrepo() {   # mkrepo <dir> <origin url or "">
+  rm -rf "$1"; cp -r "$repo" "$1"; git -C "$1" init -q
+  [ -n "$2" ] && git -C "$1" remote add origin "$2"
+}
+mkrepo "$work/personal" "git@github.com:curran-gehring/FirstWord.git"
+mkrepo "$work/org" "git@github.com:tuckermilling/tucker_bi.git"
+mkrepo "$work/noorigin" ""
+for case in \
+  "on|git@github.com:curran-gehring/FirstWord.git" \
+  "on|https://github.com/Curran-Gehring/FirstWord.git" \
+  "on|ssh://git@github.com/curran-gehring/FirstWord" \
+  "on|https://token@github.com/curran-gehring/FirstWord/" \
+  "off|git@github.com:tuckermilling/tucker_bi.git" \
+  "off|https://github.com/tuckermilling/tucker_bi" \
+  "off|C:/Dev/FirstWord" \
+  "off|/c/Dev/FirstWord" \
+  "off|../FirstWord"; do
+  want="${case%%|*}"; url="${case#*|}"
+  git -C "$work/noorigin" remote remove origin 2>/dev/null
+  git -C "$work/noorigin" remote add origin "$url"
+  repo_arg="$work/noorigin"; got="$(decide)"; rc=$?
+  if { [ "$want" = on ] && [ "$rc" -eq 0 ]; } || { [ "$want" = off ] && [ "$rc" -ne 0 ]; }; then
+    ok "origin $url -> $want"
+  else
+    bad "origin $url should be $want, got: $got"
+  fi
+done
+git -C "$work/noorigin" remote remove origin
+repo_arg="$work/noorigin"; decide >/dev/null && bad "no origin turned it on" || ok "no origin -> off"
+repo_arg="$work/personal"; decide ARL_GEMINI_SIDECAR=0 >/dev/null && bad "ARL_GEMINI_SIDECAR=0 lost to a personal owner" \
+  || ok "ARL_GEMINI_SIDECAR=0 wins over a personal owner"
+repo_arg="$work/org"; decide ARL_GEMINI_SIDECAR=1 >/dev/null && ok "ARL_GEMINI_SIDECAR=1 wins over the org" \
+  || bad "ARL_GEMINI_SIDECAR=1 lost to the org"
+repo_arg="$repo"; decide ARL_REPO_OWNER=curran-gehring >/dev/null && ok "ARL_REPO_OWNER names a personal owner for an archive" \
+  || bad "ARL_REPO_OWNER=curran-gehring was ignored"
+repo_arg="$work/personal"; decide ARL_REPO_OWNER=tuckermilling >/dev/null && bad "ARL_REPO_OWNER=tuckermilling lost to origin" \
+  || ok "ARL_REPO_OWNER wins over origin"
+repo_arg="$work/personal"; decide ARL_GEMINI_SIDECAR=yes >/dev/null && bad "ARL_GEMINI_SIDECAR=yes turned it on" \
+  || ok "a value other than 0 or 1 is off"
+# A folder inside someone else's checkout (a review extract under a personal
+# config repo, say) must not borrow that checkout's owner.
+mkdir -p "$work/personal/extract"; cp -r "$repo/db" "$work/personal/extract/"
+repo_arg="$work/personal/extract"; got="$(decide)" && bad "a folder inside a personal checkout borrowed its owner" \
+  || ok "a folder inside another checkout is off: $got"
+rm -rf "$work/personal/extract"
+
+newcalls dp; out="$work/dp"
+ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$work/personal" > "$out.stdout" 2>&1
+[ "$(calls)" -eq 1 ] && ok "a personal repo gets the sidecar by default" \
+  || bad "a personal repo made $(calls) agy calls by default"
+newcalls do; out="$work/do"
+ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$work/org" > "$out.stdout" 2>&1
+[ "$(calls)" -eq 0 ] && ok "an org repo gets no sidecar by default" || bad "an org repo called agy by default"
+grep -q '^GEMINI_SIDECAR: OFF -- .*tuckermilling' "$out.gemini-sidecar.log" 2>/dev/null \
+  && ok "the log names the org owner as the reason" || bad "no org reason: $(cat "$out.gemini-sidecar.log" 2>/dev/null)"
+grep -q 'gemini sidecar: OFF' "$out.stdout" && ok "the panel prints that the sidecar is off" || bad "panel did not print the off reason"
+newcalls do1; out="$work/do1"
+ARL_GEMINI_SIDECAR=1 ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$work/org" > /dev/null 2>&1
+[ "$(calls)" -eq 1 ] && ok "ARL_GEMINI_SIDECAR=1 turns it on for an org repo" || bad "=1 did not run on an org repo"
+newcalls dp0; out="$work/dp0"
+ARL_GEMINI_SIDECAR=0 ARL_PANEL="$codex_panel" bash "$panel" "$work/v1.diff" "$out" "ctx" "$work/personal" > /dev/null 2>&1
+[ "$(calls)" -eq 0 ] && ok "ARL_GEMINI_SIDECAR=0 turns it off for a personal repo" || bad "=0 still ran on a personal repo"
 
 # A stale sidecar log from an earlier run must not be read as this run's.
 newcalls p4; out="$work/p4"
