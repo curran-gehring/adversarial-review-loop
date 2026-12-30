@@ -132,6 +132,24 @@ grep -qE '^ *120 \| SELECT 120;' "$work/sql.txt" && grep -qE '^ *310 \| SELECT 3
 grep -qE '^ *(119|311) \| ' "$work/sql.txt" \
   && bad "sql: window reaches past +-80 lines" || ok "sql: window stops at +-80 lines"
 
+# A gap of a few lines between two ranges costs about what it hides: show it.
+for i in $(seq 1 400); do printf 'GAP %s;\n' "$i"; done > "$head/db/gap.sql"
+cat > "$work/gap.diff" <<'DIFF'
+diff --git a/db/gap.sql b/db/gap.sql
+--- a/db/gap.sql
++++ b/db/gap.sql
+@@ -100 +100 @@
+-GAP 0;
++GAP 100;
+@@ -265 +265 @@
+-GAP 0;
++GAP 265;
+DIFF
+"$PY" "$helper" trim --diff "$work/gap.diff" --head "$head" > "$work/gap.txt" 2>&1
+grep -q 'lines 20-345' "$work/gap.txt" \
+  && ok "ranges a few lines apart are shown as one" \
+  || bad "a small gap was left between ranges: $(head -1 "$work/gap.txt")"
+
 # --- a small file goes whole ------------------------------------------------
 section src/small.txt > "$work/small.txt"
 grep -qE '^ *1 \| small line 1$' "$work/small.txt" && grep -qE '^ *50 \| small line 50$' "$work/small.txt" \

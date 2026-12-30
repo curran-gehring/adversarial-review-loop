@@ -30,6 +30,8 @@ WHOLE_FILE_LINES = 300
 WINDOW = 80
 # An enclosing function or class longer than this is replaced by the window.
 MAX_SCOPE_LINES = 400
+# Ranges this close are shown as one: a "not shown" marker costs about as much.
+MERGE_GAP = 10
 
 HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
 JS_EXTS = {".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts", ".vue",
@@ -267,7 +269,7 @@ def hunk_ranges(fd, total, path):
 def merge(ranges):
     out = []
     for s, e in sorted(ranges):
-        if out and s <= out[-1][1] + 1:
+        if out and s <= out[-1][1] + 1 + MERGE_GAP:
             out[-1] = (out[-1][0], max(out[-1][1], e))
         else:
             out.append((s, e))
