@@ -70,6 +70,12 @@ finish() {
 did_not_run() { finish "DID-NOT-RUN -- Gemini reviewer did not run: $1"; }
 
 arl_require_diff "$DIFF" 2>>"$LOG" || did_not_run "the diff is missing or holds no patch"
+# Everything below reads one private copy, so the version Gemini reviews is the
+# version saved as reviewed, even if the caller's file is rewritten meanwhile.
+tmp="$(mktemp -d)"; chmod 700 "$tmp"
+cp "$DIFF" "$tmp/review.diff" 2>>"$LOG" || did_not_run "could not copy the diff"
+DIFF="$tmp/review.diff"
+arl_require_diff "$DIFF" 2>>"$LOG" || did_not_run "the diff changed into one that holds no patch"
 paths="$(arl_changed_paths "$DIFF" 2>>"$LOG")" || did_not_run "could not read the paths the diff touches"
 pats="${ARL_GEMINI_SIDECAR_PATHS:-$ARL_GEMINI_SIDECAR_PATHS_DEFAULT}"
 _arl_rules_match "$pats" "$paths" \
@@ -82,8 +88,6 @@ case "$MAX_BYTES" in ''|*[!0-9]*) did_not_run "ARL_GEMINI_SIDECAR_MAX_BYTES is n
 # apart from a change to the caller's context.
 REPO_RULES="$(arl_with_repo_rules "" "$DIFF" "$REPO" 2>>"$LOG")" \
   || did_not_run "the repository review rules could not be read"
-
-tmp="$(mktemp -d)"; chmod 700 "$tmp"
 
 # Re-review state belongs to one review at a time. A second review of the same
 # key while one runs neither reads nor writes it: it reviews in full, so two

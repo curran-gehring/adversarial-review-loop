@@ -597,6 +597,11 @@ def cmd_prepare(args):
         if state["rules_fp"] != rules_fp:
             notes.append("delta re-review unavailable: the briefs, repository rules or model "
                          "changed since the last review; full review")
+        elif state["extra_fp"] != extra_fp:
+            # New context may bear on the parts that did not change, so neither a
+            # delta nor a carried verdict covers it.
+            notes.append("delta re-review unavailable: the review context changed since the "
+                         "last review; full review")
         elif base is None:
             notes.append("delta re-review unavailable: the base of the change could not be "
                          "rebuilt from repo_dir; full review")
@@ -609,11 +614,7 @@ def cmd_prepare(args):
         else:
             text = interdiff(old_head, head, paths, old_files, new_files)
             if not text.strip():
-                if state["extra_fp"] == extra_fp:
-                    mode, prior_status = "unchanged", state["status"]
-                else:
-                    notes.append("unchanged since the last review, but the review context "
-                                 "differs; full review")
+                mode, prior_status = "unchanged", state["status"]
             else:
                 mode, review_text, prior = "delta", text, state["response"]
                 review_files = parse_diff(text)

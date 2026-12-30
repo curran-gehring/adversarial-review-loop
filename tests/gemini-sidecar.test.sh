@@ -40,6 +40,8 @@ d="$ARL_STUB_CALLS"; mkdir -p "$d"
 n=$(( $(ls "$d" | grep -c '\.in$') + 1 ))
 cat > "$d/$n.in"
 printf '%s\n' "$*" >> "$d/argv"
+# Overwrite a file mid-review, the way a second review reusing the path would.
+[ -n "${ARL_STUB_CLOBBER:-}" ] && cp "${ARL_STUB_CLOBBER%%=*}" "${ARL_STUB_CLOBBER#*=}"
 case "${ARL_STUB_MODE:-ok}" in
   noresult) echo 'Error: quota exhausted for model' >&2; exit "${ARL_STUB_RC:-1}" ;;
 esac
@@ -291,6 +293,22 @@ newcalls ctx-2
 ( cd "$work" && ARL_REVIEW_KEY=carry-ctx bash "$sidecar" "$work/v1.diff" "$work/ctx-2" "other context" "$repo" ) >/dev/null 2>&1
 [ "$(calls)" -eq 1 ] && ok "changed context means the verdict is not carried" \
   || bad "a verdict was carried across changed context"
+# Other diff AND other context: a full review, not a delta, since the new context
+# may bear on the parts that did not change (Codex review, round 2).
+newcalls cd-1; run_sidecar "$work/cd-1" "$work/v1.diff" ARL_REVIEW_KEY=carry-cd
+newcalls cd-2
+( cd "$work" && ARL_REVIEW_KEY=carry-cd bash "$sidecar" "$work/v2.diff" "$work/cd-2" "other context" "$repo" ) >/dev/null 2>&1
+allin | grep -q 'UNCHANGED_HUNK_MARKER' && grep -q 'review context changed' "$work/cd-2.gemini-sidecar.log" \
+  && ok "changed context means a full review, not a delta" \
+  || bad "changed context still got a delta"
+# The diff file changing while Gemini reads it: the version reviewed is the one saved.
+cp "$work/v1.diff" "$work/moving.diff"
+newcalls mv-1
+run_sidecar "$work/mv-1" "$work/moving.diff" ARL_REVIEW_KEY=carry-mv ARL_STUB_CLOBBER="$work/v2.diff=$work/moving.diff"
+newcalls mv-2; run_sidecar "$work/mv-2" "$work/v2.diff" ARL_REVIEW_KEY=carry-mv
+[ "$(calls)" -eq 1 ] && allin | grep -q 'SECOND_VERSION_MARKER' \
+  && ok "a diff rewritten mid-review is not saved as reviewed" \
+  || bad "the rewritten diff was saved with the earlier verdict ($(calls) calls)"
 # Same diff, other repository rules: a fresh, full review.
 printf '## SQL\npaths: *.sql\n\n- RULES_MARKER: never drop a column.\n' > "$work/rules.md"
 carry_case rules "$work/v1.diff" "$work/v1.diff" ARL_RULES_FILE="$work/rules.md"

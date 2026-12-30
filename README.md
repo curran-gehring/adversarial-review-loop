@@ -220,10 +220,12 @@ What it does differently from a Gemini lens:
   key gets only the interdiff, built by applying both versions to a copy of `repo_dir`
   and comparing whole file text and modes, plus its earlier findings to confirm one by
   one. It falls back to a full review, and the log says why, when the interdiff cannot
-  be built, the briefs, repository rules or model changed, the base moved under a file
-  the change touches, or another review of the key is running. A head with nothing
-  changed carries the last verdict with no call, if the context is also the same. No
-  key, or no saved state, means a full review. Delete the key's folder to start over.
+  be built, the briefs, repository rules or model changed, the context argument
+  changed, the base moved under a file the change touches, or another review of the key
+  is running. A head with nothing changed carries the last verdict with no call. No key,
+  or no saved state, means a full review. Delete the key's folder to start over. Keep
+  the context argument the same from round to round (leave the head SHA out of it), or
+  every round is a full review.
 - **Path gating.** It runs only when the diff touches a data-risk path: migrations, SQL,
   schema and models, parsing and serialization, sync
   (`ARL_GEMINI_SIDECAR_PATHS_DEFAULT` in `lenses.sh`; `ARL_GEMINI_SIDECAR_PATHS`
