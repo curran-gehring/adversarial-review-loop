@@ -3,8 +3,8 @@
 # panel uses it (ARL_GEMINI_SIDECAR=1).
 #
 # The sidecar exists to make a Gemini review cheap enough to run on agy's small
-# quota: one call for the data and ui briefs, trimmed context, a delta on a
-# re-review, and only for diffs that touch data-risk paths. Two rules matter
+# quota: one call for the data and ui briefs, trimmed context, and only for
+# diffs that touch data-risk paths. Two rules matter
 # for the gate itself and are pinned here:
 #   - a REJECT Gemini wrote counts toward the panel's verdict, and
 #   - agy failing to run (quota, outage, no result event) is NOT a REJECT; the
@@ -40,8 +40,6 @@ d="$ARL_STUB_CALLS"; mkdir -p "$d"
 n=$(( $(ls "$d" | grep -c '\.in$') + 1 ))
 cat > "$d/$n.in"
 printf '%s\n' "$*" >> "$d/argv"
-# Overwrite a file mid-review, the way a second review reusing the path would.
-[ -n "${ARL_STUB_CLOBBER:-}" ] && cp "${ARL_STUB_CLOBBER%%=*}" "${ARL_STUB_CLOBBER#*=}"
 case "${ARL_STUB_MODE:-ok}" in
   noresult) echo 'Error: quota exhausted for model' >&2; exit "${ARL_STUB_RC:-1}" ;;
 esac
@@ -63,8 +61,7 @@ printf 'codex reviewed\nVERDICT: APPROVE\n'
 STUB
 chmod +x "$stubdir/agy" "$stubdir/codex"
 export PATH="$stubdir:$PATH"
-unset ARL_REVIEW_KEY ARL_GEMINI_SIDECAR ARL_GEMINI_SIDECAR_PATHS ARL_GEMINI_SIDECAR_MAX_BYTES
-export ARL_GEMINI_STATE_DIR="$work/state"
+unset ARL_GEMINI_SIDECAR ARL_GEMINI_SIDECAR_PATHS ARL_GEMINI_SIDECAR_MAX_BYTES
 
 calls() { ls "$ARL_STUB_CALLS" 2>/dev/null | grep -c '\.in$'; }
 # Every prompt sent so far, decoded from its NDJSON message.
@@ -101,8 +98,6 @@ diff --git a/db/002_more.sql b/db/002_more.sql
  CREATE TABLE b (id int);
 +ALTER TABLE b ADD COLUMN FIRST_VERSION_MARKER int;
 DIFF
-# v2: the same change to 001, a different line in 002.
-sed 's/FIRST_VERSION_MARKER/SECOND_VERSION_MARKER/' "$work/v1.diff" > "$work/v2.diff"
 cat > "$work/ui.diff" <<'DIFF'
 diff --git a/src/App.vue b/src/App.vue
 --- a/src/App.vue
@@ -211,154 +206,15 @@ allin | grep -qE '^ *2 \| ALTER TABLE b ADD COLUMN FIRST_VERSION_MARKER' \
   && ok "a base checkout shows the current version, with the diff applied" \
   || bad "base checkout context is not the current version"
 
-# --- 8. delta re-reviews --------------------------------------------------------
-key='repo#7'
-newcalls d1; out="$work/d1"
-run_sidecar "$out" "$work/v1.diff" ARL_REVIEW_KEY="$key" \
-  ARL_STUB_RESPONSE='PRIOR_FINDING_MARKER in 002\nVERDICT: REJECT -- bad column'
-allin | grep -q 'UNCHANGED_HUNK_MARKER' && ok "the first review with a key is a full review" \
-  || bad "first keyed review was not full"
-ls "$ARL_GEMINI_STATE_DIR" 2>/dev/null | grep -q . \
-  && ok "state is saved outside the repo under ARL_GEMINI_STATE_DIR" || bad "no state saved"
-find "$repo" -name 'last*' | grep -q . && bad "state was written into the repo" || ok "nothing written into the repo"
-
-newcalls d2; out="$work/d2"
-run_sidecar "$out" "$work/v2.diff" ARL_REVIEW_KEY="$key"
-[ "$(calls)" -eq 1 ] && ok "the re-review is one call" || bad "re-review made $(calls) calls"
-allin | grep -q 'SECOND_VERSION_MARKER' && ok "the re-review carries what changed" \
-  || bad "the re-review lost the new change"
-allin | grep -q 'UNCHANGED_HUNK_MARKER' \
-  && bad "the re-review resent the unchanged part of the change" \
-  || ok "the re-review leaves out what did not change"
-allin | grep -q 'PRIOR_FINDING_MARKER' && ok "the re-review carries Gemini's prior findings" \
-  || bad "prior findings missing"
-allin | grep -qi 'confirm' && ok "the re-review asks Gemini to confirm each prior finding" \
-  || bad "the re-review does not ask about prior findings"
-grep -q 'mode: delta' "$out.gemini-sidecar.log" && ok "the log names the delta mode" || bad "no delta mode in log"
-
-newcalls d3; out="$work/d3"
-run_sidecar "$out" "$work/v2.diff" ARL_REVIEW_KEY="$key"
-[ "$(calls)" -eq 0 ] && ok "an unchanged head makes no call" || bad "an unchanged head called agy"
-status_line "$out" | grep -q '^GEMINI_SIDECAR: APPROVE' \
-  && ok "an unchanged head carries the last verdict" || bad "unchanged verdict: $(status_line "$out")"
-
-newcalls nokey; out="$work/nokey"
-run_sidecar "$out" "$work/v2.diff"
-allin | grep -q 'UNCHANGED_HUNK_MARKER' && ok "no key means a full review" || bad "no-key review was not full"
-
-# The earlier version cannot be rebuilt on this base: say so and review in full.
-newcalls d4; out="$work/d4"
-moved="$work/moved"; cp -r "$repo" "$moved"
-printf 'CREATE TABLE b (id bigint);\n' > "$moved/db/002_more.sql"
-sed 's/(id int);$/(id bigint);/' "$work/v2.diff" | sed '/^ CREATE TABLE a/s/bigint/int/' > "$work/v3.diff"
-sed -i 's/SECOND_VERSION_MARKER/THIRD_VERSION_MARKER/' "$work/v3.diff"
-( cd "$work" && env ARL_REVIEW_KEY="$key" bash "$sidecar" "$work/v3.diff" "$out" "ctx" "$moved" ) > /dev/null 2>&1
-grep -q 'delta re-review unavailable' "$out.gemini-sidecar.log" \
-  && ok "an interdiff that cannot be built is logged" || bad "no fallback note in the log"
-allin | grep -q 'UNCHANGED_HUNK_MARKER' && ok "and the review falls back to full" \
-  || bad "fallback was not a full review"
-
-# A run where agy failed leaves no state, so the next one is full.
-newcalls f1; out="$work/f1"
-run_sidecar "$out" "$work/v1.diff" ARL_REVIEW_KEY='repo#8' ARL_STUB_MODE=noresult
-newcalls f2; out="$work/f2"
-run_sidecar "$out" "$work/v2.diff" ARL_REVIEW_KEY='repo#8'
-allin | grep -q 'UNCHANGED_HUNK_MARKER' && ok "a failed run saves no state" \
-  || bad "a failed run left state behind"
-
-# --- 8b. what the interdiff and the carried verdict must not miss ------------
-# Codex review 2026-12-30: an interdiff of stripped lines missed a mode-only or
-# final-newline-only change and carried the old verdict, and the carried verdict
-# ignored changed rules, context and base.
-carry_case() {   # carry_case <name> <diff_v1> <diff_v2> [env for run 2...]
-  local name="$1" d1="$2" d2="$3"; shift 3
-  newcalls "$name-1"; run_sidecar "$work/$name-1" "$d1" ARL_REVIEW_KEY="carry-$name"
-  newcalls "$name-2"; run_sidecar "$work/$name-2" "$d2" ARL_REVIEW_KEY="carry-$name" "$@"
-}
-# Mode only: the same content, now executable.
-awk '/^--- a\/db\/002_more.sql/{print "old mode 100644"; print "new mode 100755"} {print}' \
-  "$work/v1.diff" > "$work/v1-mode.diff"
-carry_case mode "$work/v1.diff" "$work/v1-mode.diff"
-[ "$(calls)" -eq 1 ] && allin | grep -q 'new mode 100755' \
-  && ok "a mode-only change since the last review is reviewed, not carried" \
-  || bad "a mode-only change was carried ($(calls) calls)"
-# Final newline only.
-{ cat "$work/v1.diff"; printf '%s\n' '\ No newline at end of file'; } > "$work/v1-nonl.diff"
-carry_case nonl "$work/v1.diff" "$work/v1-nonl.diff"
-[ "$(calls)" -eq 1 ] && ok "a final-newline-only change is reviewed, not carried" \
-  || bad "a final-newline-only change was carried"
-# Same diff, other context: a fresh review.
-newcalls ctx-1; run_sidecar "$work/ctx-1" "$work/v1.diff" ARL_REVIEW_KEY=carry-ctx
-newcalls ctx-2
-( cd "$work" && ARL_REVIEW_KEY=carry-ctx bash "$sidecar" "$work/v1.diff" "$work/ctx-2" "other context" "$repo" ) >/dev/null 2>&1
-[ "$(calls)" -eq 1 ] && ok "changed context means the verdict is not carried" \
-  || bad "a verdict was carried across changed context"
-# Other diff AND other context: a full review, not a delta, since the new context
-# may bear on the parts that did not change (Codex review, round 2).
-newcalls cd-1; run_sidecar "$work/cd-1" "$work/v1.diff" ARL_REVIEW_KEY=carry-cd
-newcalls cd-2
-( cd "$work" && ARL_REVIEW_KEY=carry-cd bash "$sidecar" "$work/v2.diff" "$work/cd-2" "other context" "$repo" ) >/dev/null 2>&1
-allin | grep -q 'UNCHANGED_HUNK_MARKER' && grep -q 'review context changed' "$work/cd-2.gemini-sidecar.log" \
-  && ok "changed context means a full review, not a delta" \
-  || bad "changed context still got a delta"
-# The diff file changing while Gemini reads it: the version reviewed is the one saved.
-cp "$work/v1.diff" "$work/moving.diff"
-newcalls mv-1
-run_sidecar "$work/mv-1" "$work/moving.diff" ARL_REVIEW_KEY=carry-mv ARL_STUB_CLOBBER="$work/v2.diff=$work/moving.diff"
-newcalls mv-2; run_sidecar "$work/mv-2" "$work/v2.diff" ARL_REVIEW_KEY=carry-mv
-[ "$(calls)" -eq 1 ] && allin | grep -q 'SECOND_VERSION_MARKER' \
-  && ok "a diff rewritten mid-review is not saved as reviewed" \
-  || bad "the rewritten diff was saved with the earlier verdict ($(calls) calls)"
-# Same diff, other repository rules: a fresh, full review.
-printf '## SQL\npaths: *.sql\n\n- RULES_MARKER: never drop a column.\n' > "$work/rules.md"
-carry_case rules "$work/v1.diff" "$work/v1.diff" ARL_RULES_FILE="$work/rules.md"
-[ "$(calls)" -eq 1 ] && allin | grep -q 'UNCHANGED_HUNK_MARKER' && allin | grep -q RULES_MARKER \
-  && ok "changed rules mean a full review" || bad "changed rules did not force a full review"
-# Same change on a base that moved under a touched file: a fresh, full review.
-# The hunk has context on both sides, so it still applies after line 10 changes.
-mbrepo="$work/mbrepo"; mkdir -p "$mbrepo/db"
-for i in $(seq 1 10); do printf 'SELECT %s;\n' "$i"; done > "$mbrepo/db/003_mb.sql"
-cat > "$work/mb.diff" <<'DIFF'
-diff --git a/db/003_mb.sql b/db/003_mb.sql
---- a/db/003_mb.sql
-+++ b/db/003_mb.sql
-@@ -2,5 +2,6 @@
- SELECT 2;
- SELECT 3;
- SELECT 4;
-+SELECT MB_HUNK_MARKER;
- SELECT 5;
- SELECT 6;
-DIFF
-movedbase="$work/movedbase"; cp -r "$mbrepo" "$movedbase"
-sed -i 's/^SELECT 10;$/SELECT BASE_MOVED_MARKER;/' "$movedbase/db/003_mb.sql"
-newcalls mb-1
-( cd "$work" && ARL_REVIEW_KEY=carry-mb bash "$sidecar" "$work/mb.diff" "$work/mb-1" "test context" "$mbrepo" ) >/dev/null 2>&1
-newcalls mb-2
-( cd "$work" && ARL_REVIEW_KEY=carry-mb bash "$sidecar" "$work/mb.diff" "$work/mb-2" "test context" "$movedbase" ) >/dev/null 2>&1
-[ "$(calls)" -eq 1 ] && allin | grep -q 'MB_HUNK_MARKER' \
-  && ok "a base that moved under a touched file means a full review" \
-  || bad "a moved base was carried or reviewed as a delta ($(calls) calls)"
-grep -q 'base of the change moved' "$work/mb-2.gemini-sidecar.log" \
-  && ok "the moved base is named in the log" || bad "no moved-base note"
-
-# Two reviews of one key at once: the second neither reads nor writes the state.
-key2='repo#9'
-newcalls k1; run_sidecar "$work/k1" "$work/v1.diff" ARL_REVIEW_KEY="$key2"
-sdir="$(ls -d "$ARL_GEMINI_STATE_DIR"/repo_9-* | head -1)"
-before="$(cksum < "$sdir/state.json" 2>/dev/null)"
-mkdir "$sdir.lock"
-newcalls k2; run_sidecar "$work/k2" "$work/v2.diff" ARL_REVIEW_KEY="$key2"
-rmdir "$sdir.lock"
-allin | grep -q 'UNCHANGED_HUNK_MARKER' && ok "a key already in use gets a full review" \
-  || bad "a busy key was used for a delta"
-grep -q 'another review of this key' "$work/k2.gemini-sidecar.log" \
-  && ok "the busy key is named in the log" || bad "no busy-key note"
-[ -n "$before" ] && [ "$(cksum < "$sdir/state.json")" = "$before" ] \
-  && ok "a review that did not hold the key leaves its state alone" \
-  || bad "the state was rewritten without the key's lock"
-[ "$(ls "$sdir" | grep -vc '^state.json$')" -eq 0 ] \
-  && ok "the state is one file, replaced whole" || bad "the state is split across files: $(ls "$sdir")"
+# --- 8. every run is a full review; nothing is kept between runs ----------------
+# Delta re-reviews and carried verdicts are left for a later release; this one
+# must not read or write any state, whatever the environment says.
+newcalls nostate
+run_sidecar "$work/ns1" "$work/v1.diff" HOME="$work/home" XDG_CACHE_HOME= ARL_REVIEW_KEY='repo#1'
+run_sidecar "$work/ns2" "$work/v1.diff" HOME="$work/home" XDG_CACHE_HOME= ARL_REVIEW_KEY='repo#1'
+[ "$(calls)" -eq 2 ] && [ "$(allin | grep -c 'UNCHANGED_HUNK_MARKER')" -ge 2 ] \
+  && ok "the same diff twice gets two full reviews" || bad "a second run was not a full review ($(calls) calls)"
+[ ! -e "$work/home/.cache" ] && ok "nothing is written to a cache" || bad "the sidecar wrote state under HOME"
 
 # --- 9. panel integration --------------------------------------------------------
 codex_panel="correctness=codex:gpt-6.1-sol,data=codex:gpt-6.1-sol,ui=codex:gpt-6.1-sol"

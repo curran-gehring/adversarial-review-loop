@@ -198,8 +198,7 @@ adds one Gemini reviewer back beside the normal panel, built to use as little of
 quota as it can. The panel itself does not change.
 
 ```sh
-ARL_GEMINI_SIDECAR=1 ARL_REVIEW_KEY='tucker_bi#1134' \
-  ~/fanout-review.sh change.diff out/fan "context" /path/to/clean/checkout
+ARL_GEMINI_SIDECAR=1 ~/fanout-review.sh change.diff out/fan "context" /path/to/clean/checkout
 ```
 
 What it does differently from a Gemini lens:
@@ -213,23 +212,12 @@ What it does differently from a Gemini lens:
   line numbers. A file under 300 lines goes whole; an added file is not repeated, since
   the diff holds it. `gemini_sidecar.py` decides this by rule. No model picks what
   Gemini sees, so its view stays independent.
-- **Delta re-reviews.** With `ARL_REVIEW_KEY` (for example `repo#PR`), the last reviewed
-  diff, Gemini's reply and its verdict are kept in one file,
-  `~/.cache/arl/gemini/<key>/state.json` (`ARL_GEMINI_STATE_DIR` moves the folder),
-  replaced whole, and only by a run that holds the key's lock. The next review of that
-  key gets only the interdiff, built by applying both versions to a copy of `repo_dir`
-  and comparing whole file text and modes, plus its earlier findings to confirm one by
-  one. It falls back to a full review, and the log says why, when the interdiff cannot
-  be built, the briefs, repository rules or model changed, the context argument
-  changed, the base moved under a file the change touches, or another review of the key
-  is running. A head with nothing changed carries the last verdict with no call. No key,
-  or no saved state, means a full review. Delete the key's folder to start over. Keep
-  the context argument the same from round to round (leave the head SHA out of it), or
-  every round is a full review.
 - **Path gating.** It runs only when the diff touches a data-risk path: migrations, SQL,
   schema and models, parsing and serialization, sync
   (`ARL_GEMINI_SIDECAR_PATHS_DEFAULT` in `lenses.sh`; `ARL_GEMINI_SIDECAR_PATHS`
   replaces it). Otherwise it writes one SKIPPED line.
+- **Nothing kept between runs.** Every review is a full review of the exact diff it is
+  given. It saves no state and reuses no earlier verdict.
 
 `repo_dir` may be checked out at the base of the change or at its head; the sidecar
 detects which by applying the diff forward or in reverse.
@@ -248,8 +236,7 @@ Measured on 2026-12-30 by replaying tucker_bi #1134 (a 52 KB backend diff, 8 fil
 `gemini-4-neon-high`, both runs with the same diff, context and repository rules, and
 both approving: 4 calls before (the data and ui lenses, each split in two) used 350,636
 tokens (263,433 input, 81,879 thinking); one sidecar call used 100,421 (67,620 input,
-30,825 thinking), 71% less, in 3 m 38 s. That was a first, full review. A re-review with
-`ARL_REVIEW_KEY` sends only the interdiff, so it costs less again.
+30,825 thinking), 71% less, in 3 m 38 s.
 
 It runs with the panel runner (the default gate, and `ARL_GATE=nocodex`), not with
 `ARL_GATE=single`. `review-gate.sh` with `ARL_REVIEW_HOST` does not forward

@@ -2,22 +2,18 @@
 """Deterministic helpers for the Gemini sidecar reviewer (gemini-sidecar.sh).
 
 Everything Gemini sees is chosen here, by rule, never by a model: which lines of
-each changed file travel with the diff (trim), and on a re-review, what changed
-since the version Gemini last reviewed (interdiff). That keeps Gemini's view of
-the change independent of the author's and the other reviewers'.
+each changed file travel with the diff (trim). That keeps Gemini's view of the
+change independent of the author's and the other reviewers'. Nothing is kept
+between runs: every review is a full review of the diff it is given.
 
 Subcommands:
   trim --diff D --head DIR          print the trimmed context for D's hunks,
                                     read from the current versions under DIR
   prepare ...                       build the review's request(s) and plan.env
   parse --stream S --response R     read one agy stream-json reply
-  save-state ...                    record a finished review for the next delta
-  state-dir --root R --key K        print the state folder for a review key
 """
 import argparse
 import ast
-import difflib
-import hashlib
 import json
 import os
 import re
@@ -71,8 +67,6 @@ class FileDiff:
         self.added = False
         self.deleted = False
         self.saw_old_header = False
-        self.old_mode = None
-        self.new_mode = None
 
     @property
     def path(self):
@@ -133,14 +127,8 @@ def parse_diff(text):
             cur.deleted = cur.new is None
         elif line.startswith("new file mode"):
             cur.added = True
-            cur.new_mode = line.split()[-1]
         elif line.startswith("deleted file mode"):
             cur.deleted = True
-            cur.old_mode = line.split()[-1]
-        elif line.startswith("old mode "):
-            cur.old_mode = line.split()[-1]
-        elif line.startswith("new mode "):
-            cur.new_mode = line.split()[-1]
         elif line.startswith("rename from "):
             cur.old = _unquote(line[len("rename from "):])
         elif line.startswith("rename to "):
@@ -333,7 +321,7 @@ def read_text(path):
         return fh.read()
 
 
-# --- the current version, the base, and the interdiff ------------------------
+# --- the current version of each touched file -------------------------------
 
 def _git_env(cwd):
     env = {k: v for k, v in os.environ.items()
@@ -392,81 +380,9 @@ def materialize(diff, repo, work, paths):
     return None, snap, "unknown"
 
 
-def _mode_after(files, path):
-    for f in files:
-        if f.new == path:
-            return f.new_mode
-    return None
-
-
-def _mode_before(files, path):
-    for f in files:
-        if f.old == path:
-            return f.old_mode
-    return None
-
-
-def interdiff(old_dir, new_dir, paths, old_files, new_files):
-    """Unified diff from the earlier head to the current one, file by file.
-
-    Compares whole file text, not stripped lines, and each version's mode, so a
-    change of only the final newline, the line endings or the mode still shows
-    (and still counts as a change)."""
-    out = []
-    for p in sorted(paths):
-        a_path, b_path = os.path.join(old_dir, p), os.path.join(new_dir, p)
-        a = read_text(a_path) if os.path.isfile(a_path) else None
-        b = read_text(b_path) if os.path.isfile(b_path) else None
-        ma, mb = _mode_after(old_files, p), _mode_after(new_files, p)
-        if a == b and ma == mb:
-            continue
-        out.append("diff --git a/%s b/%s" % (p, p))
-        if ma != mb:
-            base_mode = _mode_before(new_files, p) or _mode_before(old_files, p) or "as in the base"
-            out.append("old mode %s" % (ma or base_mode))
-            out.append("new mode %s" % (mb or base_mode))
-        if a == b:
-            continue
-        if a is None:
-            out.append("new file mode %s" % (mb or "100644"))
-        if b is None:
-            out.append("deleted file mode %s" % (ma or "100644"))
-        an = a.replace("\r\n", "\n") if a is not None else None
-        bn = b.replace("\r\n", "\n") if b is not None else None
-        if an == bn:
-            out.append("line endings changed (CRLF and LF), and nothing else")
-            continue
-        seen = 0
-        for line in difflib.unified_diff((an or "").splitlines(True), (bn or "").splitlines(True),
-                                         "a/" + p if a is not None else "/dev/null",
-                                         "b/" + p if b is not None else "/dev/null",
-                                         n=3, lineterm=""):
-            seen += 1
-            if seen <= 2 or line.startswith("@@"):
-                out.append(line)
-            elif line.endswith("\n"):
-                out.append(line[:-1])
-            else:
-                out.append(line)
-                out.append("\\ No newline at end of file")
-    return "\n".join(out) + ("\n" if out else "")
-
-
-def file_sha(path):
-    if not os.path.isfile(path):
-        return None
-    with open(path, "rb") as fh:
-        return hashlib.sha256(fh.read()).hexdigest()
-
-
 # --- the request ----------------------------------------------------------------
 
-def state_dir(root, key):
-    safe = re.sub(r"[^A-Za-z0-9._-]", "_", key)[:80]
-    return os.path.join(root, "%s-%s" % (safe, hashlib.sha1(key.encode("utf-8")).hexdigest()[:8]))
-
-
-def header(delta, prior, all_paths):
+def header():
     env = os.environ
     parts = [
         "You are the data and the ui lenses of a parallel adversarial code review, "
@@ -486,16 +402,6 @@ def header(delta, prior, all_paths):
         parts.append("Extra context: " + env["ARL_EXTRA"])
     if env.get("ARL_REPO_RULES"):
         parts.append(env["ARL_REPO_RULES"].strip())
-    if delta:
-        parts.append(
-            "THIS IS A RE-REVIEW. You reviewed an earlier version of this change; your review of "
-            "it is below. You are given ONLY what changed since that version (an interdiff from "
-            "it to the current head), with the code around those changes. First confirm each "
-            "finding of your earlier review, one at a time: FIXED (say what fixed it) or NOT "
-            "FIXED. A finding whose code this interdiff does not touch is NOT FIXED. Any NOT "
-            "FIXED blocking finding means REJECT. Then review what changed under both briefs.")
-        parts.append("Files in the whole change: " + ", ".join(sorted(all_paths)))
-        parts.append("YOUR EARLIER REVIEW:\n" + prior.strip())
     if env.get("ARL_RULES"):
         parts.append(env["ARL_RULES"])
     return "\n\n".join(x for x in parts if x)
@@ -524,130 +430,46 @@ def split_sections(files, contexts, cap, head_text):
     return parts
 
 
-def build_prompt(head_text, part, k, n, delta):
+def build_prompt(head_text, part, k, n):
     pieces = [head_text]
     if n > 1:
         pieces.append("This change is too large for one request, so it is reviewed in %d parts. "
                       "This is part %d of %d; it holds: %s. Review the files in this part; "
                       "the other parts go to separate requests." % (
                           n, k, n, ", ".join(b[2] for b in part)))
-    label = ("What changed since the version you last reviewed (interdiff):"
-             if delta else "Unified diff under review:")
-    pieces.append(label + "\n\n" + "".join(b[0] for b in part))
+    pieces.append("Unified diff under review:\n\n" + "".join(b[0] for b in part))
     ctx = "".join(b[1] for b in part)
     if ctx.strip():
         pieces.append("Code around each change, current version, line-numbered:\n\n" + ctx)
     return "\n\n".join(pieces)
 
 
-def fingerprints(model):
-    env = os.environ
-    rules = json.dumps([env.get("ARL_LENS_DATA", ""), env.get("ARL_LENS_UI", ""),
-                        env.get("ARL_RULES", ""), env.get("ARL_REPO_RULES", ""), model])
-    return (hashlib.sha256(rules.encode("utf-8")).hexdigest(),
-            hashlib.sha256(env.get("ARL_EXTRA", "").encode("utf-8")).hexdigest())
-
-
-def load_state(sdir):
-    """The saved review, or None. One file, replaced whole, so it is never a
-    mixture of two reviews."""
-    path = os.path.join(sdir, "state.json") if sdir else ""
-    if not path or not os.path.isfile(path):
-        return None
-    try:
-        st = json.loads(read_text(path))
-    except ValueError:
-        return None
-    need = ("diff", "response", "status", "rules_fp", "extra_fp", "base")
-    if not isinstance(st, dict) or any(k not in st for k in need) or not isinstance(st["base"], dict):
-        return None
-    return st
-
-
 def cmd_prepare(args):
     work = args.work
     os.makedirs(work, exist_ok=True)
-    notes, mode, prior_status, prior = [], "full", "", ""
-    new_files = parse_diff(read_text(args.diff))
-    paths = diff_paths(new_files)
-    rules_fp, extra_fp = fingerprints(args.model)
-
-    sdir = state_dir(args.state_root, args.key) if args.key and args.state_root else ""
-    state = load_state(sdir)
-    old_files = []
-    last_diff = os.path.join(work, "last.diff")
-    if state:
-        with open(last_diff, "w", encoding="utf-8", newline="") as fh:
-            fh.write(state["diff"])
-        old_files = parse_diff(state["diff"])
-        paths |= diff_paths(old_files)
-    elif args.key:
-        notes.append("no saved review for key %s; full review" % args.key)
-
-    base, head, orient = materialize(args.diff, args.repo, work, paths)
+    notes = []
+    files = parse_diff(read_text(args.diff))
+    _base, head, orient = materialize(args.diff, args.repo, work, diff_paths(files))
     if orient == "unknown":
         notes.append("the diff applies to repo_dir neither forward nor in reverse; "
                      "file contents are shown as found in repo_dir")
-    base_hashes = {p: file_sha(os.path.join(base, p)) for p in sorted(diff_paths(new_files))} \
-        if base is not None else {}
 
-    review_text, review_files = None, new_files
-    if state:
-        old_head = os.path.join(work, "old")
-        if state["rules_fp"] != rules_fp:
-            notes.append("delta re-review unavailable: the briefs, repository rules or model "
-                         "changed since the last review; full review")
-        elif state["extra_fp"] != extra_fp:
-            # New context may bear on the parts that did not change, so neither a
-            # delta nor a carried verdict covers it.
-            notes.append("delta re-review unavailable: the review context changed since the "
-                         "last review; full review")
-        elif base is None:
-            notes.append("delta re-review unavailable: the base of the change could not be "
-                         "rebuilt from repo_dir; full review")
-        elif any(file_sha(os.path.join(base, p)) != h for p, h in state["base"].items()):
-            notes.append("delta re-review unavailable: the base of the change moved under a "
-                         "file it touches; full review")
-        elif not _applied(base, old_head, last_diff):
-            notes.append("delta re-review unavailable: the last reviewed version does not "
-                         "apply to this base; full review")
-        else:
-            text = interdiff(old_head, head, paths, old_files, new_files)
-            if not text.strip():
-                mode, prior_status = "unchanged", state["status"]
-            else:
-                mode, review_text, prior = "delta", text, state["response"]
-                review_files = parse_diff(text)
-
-    with open(os.path.join(work, "meta.json"), "w", encoding="utf-8", newline="\n") as fh:
-        json.dump({"rules_fp": rules_fp, "extra_fp": extra_fp, "base": base_hashes}, fh)
-
+    contexts = {id(f): trim([f], head) for f in files}
+    head_text = header()
+    groups = split_sections(files, contexts, args.max_bytes, head_text)
     parts = []
-    if mode != "unchanged":
-        contexts = {}
-        for f in review_files:
-            contexts[id(f)] = trim([f], head)
-        head_text = header(mode == "delta", prior, diff_paths(new_files))
-        groups = split_sections(review_files, contexts, args.max_bytes, head_text)
-        for k, group in enumerate(groups, 1):
-            prompt = build_prompt(head_text, group, k, len(groups), mode == "delta")
-            pth = os.path.join(work, "part%03d.ndjson" % k)
-            with open(pth, "w", encoding="utf-8", newline="\n") as fh:
-                fh.write(json.dumps({"event": "user", "message": {"content": prompt}}) + "\n")
-            parts.append(pth)
-            if len(prompt.encode("utf-8")) > args.max_bytes and len(groups) > 1:
-                notes.append("part %d is over the byte cap on its own (%d bytes)" % (
-                    k, len(prompt.encode("utf-8"))))
-        if review_text is not None:
-            with open(os.path.join(work, "interdiff.diff"), "w", encoding="utf-8",
-                      newline="\n") as fh:
-                fh.write(review_text)
+    for k, group in enumerate(groups, 1):
+        prompt = build_prompt(head_text, group, k, len(groups))
+        pth = os.path.join(work, "part%03d.ndjson" % k)
+        with open(pth, "w", encoding="utf-8", newline="\n") as fh:
+            fh.write(json.dumps({"event": "user", "message": {"content": prompt}}) + "\n")
+        parts.append(pth)
+        if len(prompt.encode("utf-8")) > args.max_bytes and len(groups) > 1:
+            notes.append("part %d is over the byte cap on its own (%d bytes)" % (
+                k, len(prompt.encode("utf-8"))))
 
     with open(os.path.join(work, "plan.env"), "w", encoding="utf-8", newline="\n") as fh:
-        fh.write("mode=%s\n" % mode)
         fh.write("orientation=%s\n" % orient)
-        fh.write("state_dir=%s\n" % sdir)
-        fh.write("prior_status=%s\n" % prior_status.replace("\n", " "))
         for p in parts:
             fh.write("part=%s\n" % p)
         for note in notes:
@@ -696,24 +518,6 @@ def cmd_parse(args):
     return 0
 
 
-def cmd_save_state(args):
-    meta = json.loads(read_text(args.meta))
-    state = {"version": 1, "diff": read_text(args.diff), "response": read_text(args.response),
-             "status": args.status, "rules_fp": meta["rules_fp"], "extra_fp": meta["extra_fp"],
-             "base": meta["base"]}
-    os.makedirs(args.state_dir, exist_ok=True)
-    tmp = os.path.join(args.state_dir, "state.json.tmp")
-    with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
-        json.dump(state, fh)
-    os.replace(tmp, os.path.join(args.state_dir, "state.json"))
-    return 0
-
-
-def cmd_state_dir(args):
-    write_out(state_dir(args.root, args.key) + "\n")
-    return 0
-
-
 # --- commands -----------------------------------------------------------------
 
 def write_out(text):
@@ -738,26 +542,12 @@ def main(argv):
     p.add_argument("--diff", required=True)
     p.add_argument("--repo", required=True)
     p.add_argument("--work", required=True)
-    p.add_argument("--state-root", default="")
-    p.add_argument("--key", default="")
     p.add_argument("--max-bytes", type=int, required=True)
-    p.add_argument("--model", required=True)
     p.set_defaults(fn=cmd_prepare)
     p = sub.add_parser("parse")
     p.add_argument("--stream", required=True)
     p.add_argument("--response", required=True)
     p.set_defaults(fn=cmd_parse)
-    p = sub.add_parser("save-state")
-    p.add_argument("--state-dir", required=True)
-    p.add_argument("--diff", required=True)
-    p.add_argument("--response", required=True)
-    p.add_argument("--status", required=True)
-    p.add_argument("--meta", required=True)
-    p.set_defaults(fn=cmd_save_state)
-    p = sub.add_parser("state-dir")
-    p.add_argument("--root", required=True)
-    p.add_argument("--key", required=True)
-    p.set_defaults(fn=cmd_state_dir)
     args = ap.parse_args(argv)
     return args.fn(args)
 
