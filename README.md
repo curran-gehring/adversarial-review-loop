@@ -378,7 +378,8 @@ Still open:
 
 ## Delta re-reviews
 
-Off unless `ARL_DELTA=1`. When a change has been reviewed before under the same key, each
+Off unless `ARL_DELTA=1`, and **off by default because replays showed it misses real
+catches** (measured 2026-12-30, below). When a change has been reviewed before under the same key, each
 lens of `panel-review.sh` (Codex, Claude or Gemini lenses, and the Gemini sidecar) can
 review only what changed since its own last review. `review_delta.py` does the planning
 and the bookkeeping; the backends only read their diff through `arl_review_input`.
@@ -445,3 +446,19 @@ special case, because the heads are compared by content.
   replaced. That is safe because every reviewer runs read-only.
 - The caller's free-text context is not part of the fingerprint, so describing each
   round differently does not force a full review.
+
+**Measured (2026-12-30, real Codex `gpt-6.1-sol`, one panel at a time).** Two recorded
+multi-round reviews were replayed: round 1 was seeded from the recorded full review, and
+every later round ran as a delta on the real historical heads.
+
+| Replay | Delta tokens | Full tokens | Delta panel time | Full panel time | Full-review catches the delta also made at that head |
+|---|---|---|---|---|---|
+| adversarial-review-loop #14, rounds 2-5 | 392,793 | 467,823 (re-run, same config) | 220 s | 276 s | 0 of 4 |
+| Tucker BI drug fresh start, rounds 2-8 | 1,152,368 | 1,757,243 (recorded, older heavier config) | 740 s | 1,583 s | about 3 of 13 |
+
+A delta costs about 16% fewer tokens than a full review under the same config, and takes
+about 20% less time. Codex still reads the files it needs. But a delta misses most
+defects that sit in code the pull request changed in an earlier round, which is where full
+re-reviews keep finding them. In return it found a few things the full reviews did not:
+a Windows startup race in #14, and a stale signing permission that the full reviews
+reached only at round 7.
