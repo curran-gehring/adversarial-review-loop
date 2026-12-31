@@ -123,7 +123,8 @@ rationale: **[`docs/protocol.md`](docs/protocol.md)**.
 The configuration this repo ships with and uses on itself:
 
 - **Claude primary:** reviewers are Codex (`@openai/codex`) in a 3-lens fan-out.
-  Codex runs on the ChatGPT subscription path.
+  Codex runs on the ChatGPT subscription path, without the user's Codex config, MCP
+  servers, plugins or hooks; see [Codex reviewer limits](#codex-reviewer-limits).
 - **Codex primary:** reviewers are Claude (`claude -p`) in a 3-lens fan-out.
   Claude runs only on the Claude Code subscription path. The fan-out never passes
   `--bare`, never sets `ANTHROPIC_API_KEY`, and scrubs any inherited
@@ -342,3 +343,34 @@ What a Claude reviewer no longer has:
 - **The web:** no WebFetch or WebSearch for documentation.
 - **Everything else:** no subagents, skills, slash commands, hooks, plugins or MCP
   servers, and no Write or Edit.
+
+## Codex reviewer limits
+
+A Codex reviewer (`fanout-review.sh`) runs `codex exec -s read-only` without the user's
+own Codex setup (Curran, 2026-12-30). Before, it loaded `~/.codex/config.toml` whole:
+18 MCP servers, about 40 plugins (Gmail, SharePoint, Chrome, computer use and more), and
+hooks that ran on every review, plus web search and image generation. Now every lens
+adds:
+
+```
+--ignore-user-config --ignore-rules -c project_doc_max_bytes=0 -c web_search=disabled
+--disable hooks plugins apps browser_use browser_use_external computer_use in_app_browser
+          memories multi_agent skill_search skill_mcp_dependency_install image_generation goals
+```
+
+From the config it skips it keeps only what a review needs: `windows.sandbox` (the
+Windows review relay depends on it), `forced_login_method`, `model_reasoning_effort` and
+`service_tier`. Login still comes from `CODEX_HOME`. Proven on codex-cli 0.167.1 with
+throwaway files: no hook ran, a repo `.codex/config.toml` MCP server did not start, the
+repo's `AGENTS.md` was not loaded, and the web, image and goal tools were gone.
+
+Still open:
+
+- **Reads are not confined.** The read-only sandbox blocks writes, not reads: a lens
+  read a dummy file outside its folder. Codex reviewers read the repo through the shell,
+  so taking reads away would blind them.
+- **The global `AGENTS.md` in `CODEX_HOME` still loads,** and it tells the agent to read
+  the knowledge base; a separate `CODEX_HOME` would need its own login. The skills
+  catalog in `~/.agents/skills` loads too.
+- Subagent tools (`spawn_agent` and friends) are still offered; they run under the same
+  sandbox. `apply_patch` is offered and refused by the read-only sandbox.
