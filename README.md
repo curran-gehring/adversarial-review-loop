@@ -445,7 +445,9 @@ whenever:**
 
 The sidecar's delta must also fit one agy request. When it needs more, the panel reruns
 the sidecar as a full review and records it as one, so an open sidecar finding is never
-dropped without a review. A force-push on the same base needs no
+dropped without a review. A sidecar review split into several requests numbers its
+findings separately in each one, so it does not continue its chain: the next sidecar
+review is full. A force-push on the same base needs no
 special case, because the heads are compared by content.
 
 **Limits:**

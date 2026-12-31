@@ -316,12 +316,19 @@ rm -f "$work/calls/"agy.*
 sc s2b "$work/v4.diff" "$work" ARL_GEMINI_SIDECAR_MAX_BYTES=1
 grep -q 'delta review: sidecar: FULL -- its delta did not fit one request' "$work/s2b.stdout" \
   && verdict s2b data | grep -q 'gemini sidecar (data+ui): .*finding-S again' \
-  && grep -q 'GEMINI_REVIEW CHAIN (sidecar, [^)]*): full@' "$work/out.s2b.gemini-sidecar.log" \
+  && grep -q 'GEMINI_REVIEW CHAIN (sidecar, [^)]*): none -- its review was split into 2 requests' "$work/out.s2b.gemini-sidecar.log" \
   && ok "a sidecar delta that needs two requests reviews in full instead" || bad "s2b: $(grep -E 'delta review|sidecar' "$work/s2b.stdout"); $(verdict s2b data)"
-say sidecar 'PRIOR R3.1: FIXED\nVERDICT: APPROVE\n'
+say sidecar 'checked\nVERDICT: APPROVE\n'
 sc s3 "$work/v2.diff" "$work"
-[ "$(verdict s3 data)" = "VERDICT: APPROVE" ] && grep -q '^GEMINI_REVIEW CHAIN (sidecar' "$work/out.s3.gemini-sidecar.log" \
-  && ok "a confirmed fix clears it, and the sidecar log states its chain" || bad "s3 data: $(verdict s3 data)"
+grep -q 'delta review: sidecar: FULL -- the last review of this lens cannot be continued (its review was split into 2 requests' "$work/s3.stdout" \
+  && ok "a split sidecar review is followed by a full one (its findings were numbered per request)" \
+  || bad "s3: $(grep 'delta review: sidecar' "$work/s3.stdout")"
+say sidecar '[data] finding-T\nVERDICT: REJECT -- finding-T\n'
+sc s4 "$work/v3.diff" "$work"
+say sidecar 'PRIOR R5.1: FIXED\nVERDICT: APPROVE\n'
+sc s5 "$work/v2.diff" "$work"
+[ "$(verdict s5 data)" = "VERDICT: APPROVE" ] && grep -qE '^GEMINI_REVIEW CHAIN \(sidecar, [^)]*\): full@[0-9a-f]+ APPROVE -> delta@[0-9a-f]+ REJECT -> delta@[0-9a-f]+ APPROVE' "$work/out.s5.gemini-sidecar.log" \
+  && ok "a confirmed fix clears it, and the sidecar log states its chain" || bad "s5 data: $(verdict s5 data); $(grep 'delta review: sidecar' "$work/s5.stdout")"
 
 printf '\n'
 if [ "$fails" -eq 0 ]; then

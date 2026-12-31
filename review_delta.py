@@ -462,8 +462,10 @@ def cmd_plan(args):
                     if lens != SIDECAR and rv.split(":", 1)[0] in ("openrouter", "gemini"):
                         why = "this reviewer cannot open files, so it reviews in full"
                     elif not e or not e.get("chain"):
-                        why = "the last review of this lens gave no verdict" if e and e.get("broken") else \
-                              "no earlier review of this lens"
+                        b = e.get("broken") if e else None
+                        why = "no earlier review of this lens" if not b else \
+                              "the last review of this lens gave no verdict" if b in (True, "no verdict") else \
+                              "the last review of this lens cannot be continued (%s)" % b
                     elif e.get("reviewer") != rv:
                         why = "the reviewer changed (%s, was %s)" % (rv, e.get("reviewer"))
                     elif e["chain"][-1]["head"] != st.get("head_fp"):
@@ -518,33 +520,39 @@ class _NoLock:
 # --- record ---------------------------------------------------------------------------
 
 def _lens_outcome(lens, out):
-    """(verdict or None, review text, log path) for one lens of the panel."""
+    """(verdict or None, review text, log path, why its chain cannot go on or
+    None) for one lens of the panel."""
     if lens == SIDECAR:
         log = out + ".gemini-sidecar.log"
         try:
             text = read_text(log)
         except OSError:
-            return None, "", log
+            return None, "", log, None
         st = [l for l in text.splitlines() if l.startswith("GEMINI_SIDECAR: ")]
         last = st[-1][len("GEMINI_SIDECAR: "):] if st else ""
         dec = last.split(" ", 1)[0]
         body = "\n".join(l[2:] if l.startswith("| ") else l for l in text.splitlines()
                          if not l.startswith(("GEMINI_", "gemini sidecar:", "workspace:", "note:")))
-        if dec in ("APPROVE", "REJECT"):
-            return dec, findings_text(body), log
-        return None, "", log
+        if dec not in ("APPROVE", "REJECT"):
+            return None, "", log, None
+        parts = [int(m.group(1)) for m in re.finditer(r"^=== part \d+/(\d+) ===$", text, re.M)]
+        if parts and max(parts) > 1:
+            # Each request numbered its findings from 1, so their ids collide.
+            return dec, findings_text(body), log, "its review was split into %d requests, each " \
+                "numbering its findings from 1" % max(parts)
+        return dec, findings_text(body), log, None
     log = "%s.%s.log" % (out, lens)
     for fb in (".codex.log", ".gemini.log", ".gemini-fallback.log"):
         if os.path.exists("%s.%s%s" % (out, lens, fb)):
-            return None, "", log       # the verdict came from a fallback reviewer
+            return None, "", log, None       # the verdict came from a fallback reviewer
     try:
         text = read_text(log)
     except OSError:
-        return None, "", log
+        return None, "", log, None
     v = last_verdict(text)
     if not v or v[0] not in ("APPROVE", "REJECT") or NO_REVIEW_RE.search(v[1]):
-        return None, "", log
-    return v[0], findings_text(text), log
+        return None, "", log, None
+    return v[0], findings_text(text), log, None
 
 
 def _append(log, text):
@@ -577,7 +585,7 @@ def cmd_record(args):
             # Another review of this key saved its state meanwhile: this run's
             # chain can no longer be checked, so it records nothing.
             for lens, p in plan["lenses"].items():
-                verdict, _text, log = _lens_outcome(lens, args.out)
+                verdict, _text, log, _ = _lens_outcome(lens, args.out)
                 if p["mode"] == "DELTA" and verdict == "APPROVE":
                     _force_reject(lens, log, "another review of this key ran meanwhile, so the chain behind this "
                                              "delta cannot be checked; run it again")
@@ -588,7 +596,7 @@ def cmd_record(args):
         lenses = dict((st or {}).get("lenses") or {})
         rnd = ((st or {}).get("round") or 0) + 1
         for lens, p in plan["lenses"].items():
-            verdict, text, log = _lens_outcome(lens, args.out)
+            verdict, text, log, no_chain = _lens_outcome(lens, args.out)
             mode = p["mode"]
             pending = p.get("pending") or []
             own = [{"round": rnd, "mode": mode.lower(), "verdict": verdict, "text": stored_text(text),
@@ -607,13 +615,13 @@ def cmd_record(args):
                 new_pending = remaining + own
             else:
                 new_pending = own
-            if verdict is None or not plan.get("head_fp"):
+            if verdict is None or not plan.get("head_fp") or no_chain:
                 why = "no verdict from this lens's own reviewer" if verdict is None else \
-                    "the diff does not apply to repo_dir as its base"
-                lenses[lens] = {"reviewer": p["reviewer"], "chain": [], "pending": [], "broken": True}
-                if lens != SIDECAR:
-                    _append(log, "REVIEW CHAIN (%s, %s): none -- %s; the next review of this lens is full\n"
-                            % (lens, p["reviewer"], why))
+                    no_chain or "the diff does not apply to repo_dir as its base"
+                lenses[lens] = {"reviewer": p["reviewer"], "chain": [], "pending": [],
+                                "broken": "no verdict" if verdict is None else why}
+                _append(log, "%sREVIEW CHAIN (%s, %s): none -- %s; the next review of this lens is full\n"
+                        % ("GEMINI_" if lens == SIDECAR else "", lens, p["reviewer"], why))
                 continue
             entry = {"mode": mode.lower(), "head": plan["head_fp"], "verdict": verdict}
             chain = (p.get("chain") or []) + [entry] if mode == "DELTA" else [entry]
