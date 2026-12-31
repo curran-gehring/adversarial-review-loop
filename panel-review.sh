@@ -51,7 +51,8 @@ OUT="$(arl_abs "$OUT")"
 # Claim the prefix before touching any log under it, so a second run cannot
 # clear logs this one is still writing — see arl_lock_prefix in lenses.sh.
 arl_lock_prefix "$OUT" || exit 2
-trap 'arl_unlock_prefix' EXIT
+dwork=""
+trap '[ -n "$dwork" ] && rm -rf "$dwork"; arl_unlock_prefix' EXIT
 
 # Clear every lens log FIRST — before the diff check, before spec validation,
 # before anything at all that can exit. The check at the bottom asks only
@@ -110,12 +111,75 @@ done
 unset IFS
 
 # The Gemini sidecar (gemini-sidecar.sh) runs beside the lenses: one agy call
-# for the data and ui briefs, trimmed context, only for data-risk paths. Off by
-# default (no owner listed); ARL_GEMINI_SIDECAR=0/1 wins
-# (arl_gemini_sidecar_decision in lenses.sh). When off, its log says why.
+# for the data and ui briefs, trimmed context, only for data-risk paths. On by
+# default for the owners in ARL_GEMINI_SIDECAR_OWNERS; ARL_GEMINI_SIDECAR=0/1
+# wins (arl_gemini_sidecar_decision in lenses.sh). When off, its log says why.
 sidecar_why="$(arl_gemini_sidecar_decision "$REPO")" && sidecar_on=1 || sidecar_on=0
+
+# --- delta re-reviews (review_delta.py), only with ARL_DELTA=1 -----------------
+# A lens that reviewed an earlier version of this change (same ARL_REVIEW_KEY,
+# or the caller's git branch) is sent only what changed since, its open
+# findings and the pull request's file list, in a copy of repo_dir at the
+# previous head. Every unsafe case is a full review, and the plan says why.
+# ARL_REVIEW_FULL=1 makes this run full (and starts a new chain).
+delta=0
+if [ "${ARL_DELTA:-0}" = 1 ]; then
+  dwork="$(mktemp -d)"
+  if ! cp "$DIFF" "$dwork/full.diff"; then
+    echo "delta review: off for this run -- could not copy the diff"
+  else
+    # One private copy from planning to saving, so what is saved is what was reviewed.
+    DIFF="$dwork/full.diff"
+    reviewers=""
+    IFS=','
+    for entry in $PANEL; do reviewers="$reviewers${reviewers:+,}$entry"; done
+    unset IFS
+    [ "$sidecar_on" = 1 ] && reviewers="$reviewers,sidecar=gemini:${ARL_GEMINI_MODEL:-gemini-4-neon-high}"
+    force=""; [ "${ARL_REVIEW_FULL:-0}" = 1 ] && force="--force-full"
+    # Every lens, full or delta, numbers its blocking findings, so a later
+    # delta can answer each one by id.
+    EXTRA="$EXTRA${EXTRA:+
+
+}$ARL_DELTA_FINDING_RULE"
+    DPY="$(arl_pick_python)" || DPY=""
+    # The rules for the whole pull request, read once from the base, for the
+    # delta lenses: their own diff names only the files changed since.
+    if [ -n "$DPY" ] && EXTRA_RULES="$(arl_with_repo_rules "$EXTRA" "$DIFF" "$REPO")" \
+      && ARL_LENS_CORRECTNESS="$ARL_LENS_CORRECTNESS" ARL_LENS_DATA="$ARL_LENS_DATA" ARL_LENS_UI="$ARL_LENS_UI" \
+         ARL_LENS_RULES="$ARL_LENS_RULES" ARL_LENS_RULES_CLAUDE="${ARL_LENS_RULES_CLAUDE:-}" \
+         ARL_DELTA_FINDING_RULE="$ARL_DELTA_FINDING_RULE" \
+         "$DPY" "$here/review_delta.py" plan --key "${ARL_REVIEW_KEY:-}" --state "${ARL_DELTA_STATE:-$HOME/.arl-review-state}" \
+           --diff "$DIFF" --repo "$REPO" --work "$dwork/d" --reviewers "$reviewers" $force > "$dwork/plan.out" 2> "$dwork/plan.err"; then
+      delta=1
+      cat "$dwork/plan.out"
+    else
+      echo "delta review: off for this run -- the planner failed: $(tr '\r\n' '  ' < "$dwork/plan.err" 2>/dev/null | head -c 300)"
+    fi
+  fi
+fi
+
+# delta_args <lens>: set D_DIFF, D_REPO, D_EXTRA and D_ENV for one lens: its
+# delta inputs when the plan made it a DELTA, else the full review's.
+delta_args() {
+  D_DIFF="$DIFF"; D_REPO="$REPO"; D_EXTRA="$EXTRA"; D_ENV=(ARL_DELTA_LENS=full)
+  if [ "$delta" = 1 ] && [ "$(cat "$dwork/d/$1.mode" 2>/dev/null)" = DELTA ]; then
+    D_DIFF="$dwork/d/interdiff.diff"; D_REPO="$dwork/d/prevhead"
+    D_EXTRA="$EXTRA_RULES
+
+$(cat "$dwork/d/$1.brief")"
+    D_ENV=(ARL_DELTA_LENS=delta "ARL_DELTA_PREFIX=$dwork/d/$1.prefix" "ARL_RULES_FILE=$dwork/d/no-rules.md")
+  fi
+}
+
 if [ "$sidecar_on" = 1 ]; then
-  "$here/gemini-sidecar.sh" "$DIFF" "$OUT" "$EXTRA" "$REPO" >/dev/null 2>&1 &
+  delta_args sidecar
+  # A delta's own diff may miss the data-risk paths the pull request touches;
+  # the full diff decides whether the sidecar reviews at all.
+  if [ "$D_DIFF" != "$DIFF" ]; then
+    _arl_rules_match "${ARL_GEMINI_SIDECAR_PATHS:-$ARL_GEMINI_SIDECAR_PATHS_DEFAULT}" "$(arl_changed_paths "$DIFF")" \
+      && D_ENV+=("ARL_GEMINI_SIDECAR_PATHS=*") || { D_DIFF="$DIFF"; D_REPO="$REPO"; D_EXTRA="$EXTRA"; D_ENV=(ARL_DELTA_LENS=full); }
+  fi
+  env "${D_ENV[@]}" "$here/gemini-sidecar.sh" "$D_DIFF" "$OUT" "$D_EXTRA" "$D_REPO" >/dev/null 2>&1 &
 else
   printf 'GEMINI_SIDECAR: OFF -- %s\n' "${sidecar_why#off: }" > "$OUT.gemini-sidecar.log"
 fi
@@ -132,12 +196,24 @@ for entry in $PANEL; do
     openrouter) script="$here/openrouter-fanout-review.sh"; var=ARL_OPENROUTER_MODEL; extra_env="ARL_NOOP=1" ;;
     gemini)     script="$here/gemini-fanout-review.sh";     var=ARL_GEMINI_MODEL;     extra_env="ARL_NOOP=1" ;;
   esac
-  env ARL_LENSES="$lens" "$extra_env" "$var=$model" \
-    "$script" "$DIFF" "$OUT" "$EXTRA" "$REPO" >/dev/null 2>&1 &
+  delta_args "$lens"
+  env ARL_LENSES="$lens" "$extra_env" "$var=$model" "${D_ENV[@]}" \
+    "$script" "$D_DIFF" "$OUT" "$D_EXTRA" "$D_REPO" >/dev/null 2>&1 &
   IFS=','
 done
 unset IFS
 wait
+
+# A sidecar delta must be one agy request (each part could confirm only its own
+# findings). When it needs more, review in full instead, so an open sidecar
+# finding is never dropped without a review.
+if [ "$delta" = 1 ] && [ "$sidecar_on" = 1 ] && [ "$(cat "$dwork/d/sidecar.mode" 2>/dev/null)" = DELTA ] \
+   && grep -q 'a delta re-review must fit one request' "$OUT.gemini-sidecar.log" 2>/dev/null; then
+  why="its delta did not fit one request, so it reviewed in full"
+  echo "delta review: sidecar: FULL -- $why"
+  "$DPY" "$here/review_delta.py" demote --work "$dwork/d" --lens sidecar --reason "$why" \
+    && "$here/gemini-sidecar.sh" "$DIFF" "$OUT" "$EXTRA" "$REPO" >/dev/null 2>&1
+fi
 
 # agy infrastructure failures (not a REJECT the model actually wrote).
 GEMINI_FAILED='^VERDICT: REJECT -- gemini [a-z]+ lens (failed to run|did not return a successful result|emitted no verdict|could not build its request)'
@@ -203,6 +279,22 @@ for lens in correctness data ui; do
     printf 'VERDICT: REJECT -- panel produced no verdict for the %s lens\n' "$lens" >> "$log"
   fi
 done
+
+# Save each lens's review chain and check delta lenses confirmed their earlier
+# findings fixed (review_delta.py record). If that cannot run, no delta lens's
+# APPROVE can be checked, so each one is turned into a REJECT.
+if [ "$delta" = 1 ]; then
+  if ! "$DPY" "$here/review_delta.py" record --work "$dwork/d" --diff "$DIFF" --out "$OUT" 2> "$dwork/record.err"; then
+    why="$(tr '\r\n' '  ' < "$dwork/record.err" | head -c 300)"
+    echo "delta review: could not save the review state: $why"
+    for lens in correctness data ui; do
+      [ "$(cat "$dwork/d/$lens.mode" 2>/dev/null)" = DELTA ] \
+        && printf 'VERDICT: REJECT -- delta re-review could not be recorded: %s\n' "$why" >> "${OUT}.${lens}.log"
+    done
+    [ "$(cat "$dwork/d/sidecar.mode" 2>/dev/null)" = DELTA ] \
+      && printf 'GEMINI_SIDECAR: REJECT -- delta re-review could not be recorded\n' >> "$OUT.gemini-sidecar.log"
+  fi
+fi
 
 # A REJECT the sidecar's Gemini wrote counts: it is added as the last verdict of
 # the data and ui logs, the two briefs it reviewed. This runs after every lens

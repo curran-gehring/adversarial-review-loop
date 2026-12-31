@@ -146,6 +146,7 @@ different reviewer needs only to honor the `VERDICT:` contract.
 | `gemini-fanout-review.sh` | Same 3 lenses on Gemini via the Antigravity CLI (`agy`), billed to the Google AI Pro/Ultra subscription rather than per token. Select with `ARL_FANOUT_BACKEND=gemini`; tune with `ARL_GEMINI_MODEL` (default `gemini-4-neon-high`; `agy models` lists ids). Sends the prompt as stream-json on **stdin**, never argv — `agy -p` takes its prompt as an argument and Windows caps a command line near 32 KB. Inlines touched-file contents, and starts agy through `agy_run.py` in an empty workspace, so a lens has nothing to read and a tool use stops it. Fails closed on non-zero exit, a non-`SUCCESS` result status, or a missing `VERDICT:` line. Note: `gemini` (Gemini CLI) itself is **not** usable here — Google cut individual plans off on 2026-06-18 and it now answers OAuth with `IneligibleTierError`/`UNSUPPORTED_CLIENT`. |
 | `gemini-sidecar.sh` | **Low-usage Gemini reviewer**, run by `panel-review.sh` beside the normal panel: on by default for `curran-gehring` repos (`ARL_GEMINI_SIDECAR_OWNERS`), off for the org's, `ARL_GEMINI_SIDECAR=0/1` wins. One agy call covers the data and ui briefs, starting from trimmed context, with read and search over a curated copy of the repo, and only for data-risk paths. Its REJECT counts; agy failing to run does not. See [the section below](#gemini-sidecar). `gemini_sidecar.py` is its deterministic helper: the trimming, the curated copy and the request. |
 | `agy_run.py` | **The one way any Gemini reviewer starts agy.** Starts it with the settings proven to refuse writes, commands, URL fetches and MCP, plus read denies for known secret folders, and watches the event stream live: a read outside the workspace, any other tool that ran, a subagent, settings that did not take, or more than 15 lookups kills agy and discards the run. |
+| `review_delta.py` | **Delta re-reviews** for every family, run by `panel-review.sh` with `ARL_DELTA=1`: plans each lens FULL (and why) or DELTA, builds the change since its last review and a copy of repo_dir at the previous head, then checks earlier findings were confirmed fixed and saves each lens's review chain. See [Delta re-reviews](#delta-re-reviews). |
 | `gate.sh` | **The gate's entry point.** Picks the panel and the runner, then hands off. `ARL_GATE=panel` (default) puts every lens on the family opposite the author (see below); `nocodex` drops to an all-OpenRouter panel that keeps two model families, for when the ChatGPT subscription is out of usage (an empty `~/.arl-nocodex` turns it on for every gate run on that machine, including agents already running, unless `ARL_GATE` or `ARL_PANEL` is set; it costs OpenRouter credit, so delete the file once codex is back); `single` puts all three lenses on one model, picked to be a *different* family from the author (Claude author → codex reviewer, codex author → Claude reviewer); `ARL_FORCE_CODEX_FANOUT=1` pins codex. The only per-host difference is the default repo_dir, supplied as `ARL_DEFAULT_REPO` by a thin `~/fanout-review.sh` shim, so both machines run identical gate logic. |
 | `lenses.sh` | Shared correctness/data/ui lens prompts + VERDICT rules, **and the shared safety preamble** (`arl_abs`, `arl_pick_python`), sourced by every backend so neither the wording nor the argument handling can drift between them. `arl_abs` makes the diff and out-prefix absolute before any backend cds to the repo — a relative diff read after that cd yields an EMPTY review that a model can APPROVE. `arl_pick_python` picks an interpreter that actually *runs*, since Windows' `python3` is an App Execution Alias that resolves and then fails to launch. `arl_with_repo_rules` adds the sections of the repo's `REVIEW-RULES.md` that match the diff's paths to every lens prompt (format in `docs/protocol.md`). |
 | `claude-fanout-review.sh` | Subscription-only Claude reviewer fan-out used when Codex is the primary coder. Scrubs `ANTHROPIC_API_KEY` and never uses `--bare`. |
@@ -374,3 +375,105 @@ Still open:
   catalog in `~/.agents/skills` loads too.
 - Subagent tools (`spawn_agent` and friends) are still offered; they run under the same
   sandbox. `apply_patch` is offered and refused by the read-only sandbox.
+
+## Delta re-reviews
+
+Off unless `ARL_DELTA=1`, and **off by default because replays showed it misses real
+catches** (measured 2026-12-30, below). When a change has been reviewed before under the same key, each
+lens of `panel-review.sh` (Codex, Claude or Gemini lenses, and the Gemini sidecar) can
+review only what changed since its own last review. `review_delta.py` does the planning
+and the bookkeeping; the backends only read their diff through `arl_review_input`.
+
+**The key** is `ARL_REVIEW_KEY` (for example `owner/repo#123`). Without it, the caller's git
+branch names the review (`<origin URL>#<branch>`), so running the gate from the change's
+worktree is enough. With neither, every review is full and the log says
+`no review key`. State is kept per key under `ARL_DELTA_STATE` (default
+`~/.arl-review-state`), in one `state.json` that holds the chains and the last reviewed
+diff together. It is replaced whole and read and written under a per-key lock. On the next
+round the planner rebuilds the previous head from that diff and checks it against the
+saved head fingerprint.
+
+**What a delta lens gets:**
+
+- On stdin: its review chain so far, every file the pull request changes against its
+  base, its open findings from earlier rounds, then a diff of only what changed since its
+  last review.
+- A brief saying the verdict covers the whole pull request, not only the new changes.
+- A run inside a copy of repo_dir at the previous head, so the delta applies to it the
+  way a full review's diff applies to the base. It can open any file, and the whole
+  pull-request diff is in `.arl-review/pr.diff`.
+- The repository rules matched against the whole pull request's paths.
+
+Lenses that approved last round still re-run as deltas, so the final 3/3 is always on the
+exact head.
+
+**Findings are cleared only when confirmed, one by one.** With `ARL_DELTA=1` every review
+puts each blocking finding on its own line, `FINDING n:` (`ARL_DELTA_FINDING_RULE` in
+`lenses.sh`). Finding n of round k gets the id `R<k>.<n>`; a REJECT that numbered nothing
+counts as one finding. A delta lens is shown the ids that are still open and must answer
+each one on its own line, `PRIOR R<k>.<n>: FIXED` or `PRIOR R<k>.<n>: NOT FIXED -- <why>`.
+Only a finding's own FIXED line closes it. The rest stay open into the next round, and an
+APPROVE that leaves any open is turned into
+`VERDICT: REJECT -- delta re-review: earlier findings not confirmed fixed: R1.2, ...`.
+
+**Every lens log states its chain**, for example
+`REVIEW CHAIN (correctness, codex:gpt-6.1-sol): full@1a2b3c4d5e6f REJECT -> delta@7a8b9c0d1e2f APPROVE; base 3c4d5e6f7a8b`.
+A delta is planned only when the lens's chain reaches the last reviewed head. Any lens
+whose chain cannot be continued reviews in full. The heads are fingerprints of file
+content on top of the base.
+
+**A full review instead, with the reason logged (`delta review: <lens>: FULL -- ...`),
+whenever:**
+
+- it is the first review of the change, or there is no key;
+- `ARL_REVIEW_FULL=1` is set: this run is full and starts a new chain;
+- the base changed: repo_dir's files (path, size, mtime, exec bit) differ, which is what
+  a moved merge base or a rebase does to a `git archive` copy;
+- the repository review rules or the review briefs changed;
+- the lens's reviewer changed (family or model), or the lens's reviewer cannot open files
+  (OpenRouter, and Gemini panel lenses, which see only their prompt; the Gemini sidecar
+  reads a curated copy and does get deltas);
+- the lens's last round gave no verdict: it crashed, its verdict was neither APPROVE nor
+  REJECT, a fallback reviewer answered, or the sidecar was stopped, skipped or did not run;
+- the saved state does not match its own diff;
+- the diff does not apply to repo_dir as its base, or the last reviewed diff no longer
+  rebuilds;
+- nothing changed since the last review;
+- the change since then is more than `ARL_DELTA_MAX_SHARE` of the full diff (default
+  0.5);
+- the lens has more than 16 KB of open findings.
+
+The sidecar's delta must also fit one agy request. When it needs more, the panel reruns
+the sidecar as a full review and records it as one, so an open sidecar finding is never
+dropped without a review. A sidecar review split into several requests numbers its
+findings separately in each one, so it does not continue its chain: the next sidecar
+review is full. A force-push on the same base needs no
+special case, because the heads are compared by content.
+
+**Limits:**
+
+- `ARL_GATE=single` (`fanout-review.sh` alone) always reviews in full.
+- OpenRouter lenses and OpenRouter fallbacks always review in full, and a fallback breaks
+  that lens's chain.
+- A long REJECT is kept for later rounds as every `FINDING` line plus its last 6 KB, so no
+  finding loses its id or its line.
+- The copy at the previous head is hard-linked to repo_dir, with the changed files
+  replaced. That is safe because every reviewer runs read-only.
+- The caller's free-text context is not part of the fingerprint, so describing each
+  round differently does not force a full review.
+
+**Measured (2026-12-30, real Codex `gpt-6.1-sol`, one panel at a time).** Two recorded
+multi-round reviews were replayed: round 1 was seeded from the recorded full review, and
+every later round ran as a delta on the real historical heads.
+
+| Replay | Delta tokens | Full tokens | Delta panel time | Full panel time | Full-review catches the delta also made at that head |
+|---|---|---|---|---|---|
+| adversarial-review-loop #14, rounds 2-5 | 392,793 | 467,823 (re-run, same config) | 220 s | 276 s | 0 of 4 |
+| Tucker BI drug fresh start, rounds 2-8 | 1,152,368 | 1,757,243 (recorded, older heavier config) | 740 s | 1,583 s | about 3 of 13 |
+
+A delta costs about 16% fewer tokens than a full review under the same config, and takes
+about 20% less time. Codex still reads the files it needs. But a delta misses most
+defects that sit in code the pull request changed in an earlier round, which is where full
+re-reviews keep finding them. In return it found a few things the full reviews did not:
+a Windows startup race in #14, and a stale signing permission that the full reviews
+reached only at round 7.

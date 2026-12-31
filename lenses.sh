@@ -41,6 +41,10 @@ ARL_GEMINI_SIDECAR_PATHS_DEFAULT="*migration* *Migration* *migrate* *alembic* *.
 # it off everywhere on a machine; unset means this default.
 ARL_GEMINI_SIDECAR_OWNERS="${ARL_GEMINI_SIDECAR_OWNERS-curran-gehring}"
 
+# With ARL_DELTA=1 every review numbers its blocking findings, so a later delta
+# re-review can answer each one by id (review_delta.py).
+ARL_DELTA_FINDING_RULE="Put each blocking finding on its own line that starts FINDING n: (FINDING 1:, FINDING 2:, ...), so a later re-review can answer each one by number."
+
 # arl_gemini_sidecar_decision <repo_dir> — print "on: <why>" or "off: <why>",
 # and succeed only for on. ARL_GEMINI_SIDECAR=1 or 0 always wins. Otherwise the
 # owner decides: ARL_REPO_OWNER when a caller names it (a git archive extract
@@ -163,6 +167,17 @@ arl_pick_python() {
 #
 # Verifying rather than trusting the truncation is the point: `: >` can fail on
 # a read-only parent, and `|| true` would turn that into a silent fail-open.
+# arl_review_input <diff> — what a reviewer reads as its diff: the diff itself,
+# after ARL_DELTA_PREFIX when the panel runs this lens as a delta re-review
+# (review_delta.py: the lens's open findings, the files the pull request
+# changes, and the chain so far). Every backend reads its diff through this.
+arl_review_input() {
+  if [ -n "${ARL_DELTA_PREFIX:-}" ]; then
+    cat -- "$ARL_DELTA_PREFIX" || return 1
+  fi
+  cat -- "$1"
+}
+
 # arl_lock_prefix <out_prefix> — take an exclusive lock on an out-prefix.
 # arl_unlock_prefix                — release it (call from an EXIT trap).
 #
