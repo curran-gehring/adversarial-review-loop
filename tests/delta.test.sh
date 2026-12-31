@@ -203,6 +203,47 @@ grep -q 'delta review: data: FULL -- the last review of this lens gave no verdic
   && grep -q 'delta review: correctness: DELTA' "$work/k3b.stdout" \
   && ok "a lens with no verdict last time reviews in full, the others in delta" || bad "k3b: $(grep 'delta review' "$work/k3b.stdout")"
 
+# A verdict that is neither APPROVE nor REJECT is no verdict.
+say data 'checked\nVERDICT: APPROV\n'
+run k4a "$work/v1.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k4
+quiet
+run k4b "$work/v2.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k4
+grep -q 'delta review: data: FULL -- the last review of this lens gave no verdict' "$work/k4b.stdout" \
+  && ok "a malformed verdict is no verdict, so the next review is full" || bad "k4b: $(grep 'delta review' "$work/k4b.stdout")"
+
+# Every finding id is kept, however long the review.
+long="$(printf 'FINDING 1: first-blocker\n'; for i in $(seq 1 400); do printf 'detail line %s of a long review\n' "$i"; done; printf 'FINDING 2: second-blocker\nVERDICT: REJECT -- two\n')"
+printf '%s\n' "$long" > "$work/say/correctness"
+run k5a "$work/v1.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k5
+say correctness 'PRIOR R1.2: FIXED\nVERDICT: APPROVE\n'
+run k5b "$work/v2.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k5
+stdin_of correctness | grep -q 'first-blocker' && verdict k5b correctness | grep -q 'not confirmed fixed: R1.1' \
+  && ok "a finding early in a long review keeps its id and text" || bad "k5b: $(verdict k5b correctness)"
+
+# The saved diff and the chain are one record: a state whose diff does not
+# rebuild its own head is not trusted.
+quiet
+run k6a "$work/v1.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k6
+sf="$(grep -l '"key": "k6"' "$work"/state/*/state.json)"
+python - "$sf" "$work/v2.diff" <<'PY'
+import json, sys
+st = json.load(open(sys.argv[1])); st["diff"] = open(sys.argv[2]).read()
+json.dump(st, open(sys.argv[1], "w"))
+PY
+run k6b "$work/v3.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k6
+grep -q 'delta review: correctness: FULL -- the saved review state does not match its own diff' "$work/k6b.stdout" \
+  && ok "a saved diff that does not match its chain means a full review" || bad "k6b: $(grep 'delta review' "$work/k6b.stdout")"
+
+# A reviewer that cannot open files (OpenRouter) always reviews in full.
+mkdir -p "$work/or"
+( cd "$work" && . "$work/arl/lenses.sh" \
+    && export ARL_LENS_CORRECTNESS ARL_LENS_DATA ARL_LENS_UI ARL_LENS_RULES ARL_LENS_RULES_CLAUDE ARL_DELTA_FINDING_RULE \
+    && python "$work/arl/review_delta.py" plan --key k5 --state "$work/state" \
+    --diff "$work/v3.diff" --repo "$base" --work "$work/or" \
+    --reviewers "correctness=codex:gpt-6.1-sol,data=openrouter:openai/gpt-6.1-sol,ui=codex:gpt-6.1-sol" ) > "$work/or.out" 2>&1
+grep -q 'data: FULL -- this reviewer cannot open files' "$work/or.out" && ok "an OpenRouter lens is never a delta" \
+  || bad "or: $(cat "$work/or.out")"
+
 # --- the caller's git branch names the review when no key is given -------------------
 run g1 "$work/v1.diff" "$src" ARL_DELTA=1
 run g2 "$work/v2.diff" "$src" ARL_DELTA=1

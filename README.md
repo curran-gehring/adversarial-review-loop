@@ -388,8 +388,10 @@ and the bookkeeping; the backends only read their diff through `arl_review_input
 branch names the review (`<origin URL>#<branch>`), so running the gate from the change's
 worktree is enough. With neither, every review is full and the log says
 `no review key`. State is kept per key under `ARL_DELTA_STATE` (default
-`~/.arl-review-state`), in one `state.json` and the last reviewed diff, read and written
-under a per-key lock.
+`~/.arl-review-state`), in one `state.json` that holds the chains and the last reviewed
+diff together. It is replaced whole and read and written under a per-key lock. On the next
+round the planner rebuilds the previous head from that diff and checks it against the
+saved head fingerprint.
 
 **What a delta lens gets:**
 
@@ -428,9 +430,11 @@ whenever:**
 - the base changed: repo_dir's files (path, size, mtime, exec bit) differ, which is what
   a moved merge base or a rebase does to a `git archive` copy;
 - the repository review rules or the review briefs changed;
-- the lens's reviewer changed (family or model);
-- the lens's last round gave no verdict: it crashed, a fallback reviewer answered, or the
-  sidecar was stopped, skipped or did not run;
+- the lens's reviewer changed (family or model), or the lens's reviewer cannot open files
+  (OpenRouter);
+- the lens's last round gave no verdict: it crashed, its verdict was neither APPROVE nor
+  REJECT, a fallback reviewer answered, or the sidecar was stopped, skipped or did not run;
+- the saved state does not match its own diff;
 - the diff does not apply to repo_dir as its base, or the last reviewed diff no longer
   rebuilds;
 - nothing changed since the last review;
@@ -444,7 +448,10 @@ special case, because the heads are compared by content.
 **Limits:**
 
 - `ARL_GATE=single` (`fanout-review.sh` alone) always reviews in full.
-- OpenRouter fallbacks always review in full and break that lens's chain.
+- OpenRouter lenses and OpenRouter fallbacks always review in full, and a fallback breaks
+  that lens's chain.
+- A long REJECT is kept for later rounds as every `FINDING` line plus its last 6 KB, so no
+  finding loses its id or its line.
 - The copy at the previous head is hard-linked to repo_dir, with the changed files
   replaced. That is safe because every reviewer runs read-only.
 - The caller's free-text context is not part of the fingerprint, so describing each

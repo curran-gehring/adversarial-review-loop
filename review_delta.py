@@ -162,22 +162,24 @@ def state_dir(root, key):
 
 
 def load_state(d):
+    """The saved state, with the last reviewed diff inside it: one file, so a
+    chain and its diff are always saved, and read, together."""
     try:
         with open(os.path.join(d, "state.json"), encoding="utf-8") as fh:
             st = json.load(fh)
-        with open(os.path.join(d, "head.diff"), encoding="utf-8", newline="") as fh:
-            st["_diff"] = fh.read()
-        return st
     except (OSError, ValueError):
         return None
+    if not isinstance(st, dict) or not isinstance(st.get("diff"), str):
+        return None
+    st["_diff"] = st["diff"]
+    return st
 
 
 def save_state(d, st, diff_text):
     os.makedirs(d, exist_ok=True)
-    for name, text in (("head.diff", diff_text), ("state.json", json.dumps(st, indent=1, sort_keys=True))):
-        tmp = os.path.join(d, name + ".tmp")
-        write(tmp, text)
-        os.replace(tmp, os.path.join(d, name))
+    tmp = os.path.join(d, "state.json.tmp")
+    write(tmp, json.dumps(dict(st, diff=diff_text), indent=1, sort_keys=True))
+    os.replace(tmp, os.path.join(d, "state.json"))
 
 
 # --- heads and the interdiff ----------------------------------------------------------
@@ -276,7 +278,7 @@ def link_tree(repo, dst):
 
 def findings_text(log_text):
     """The review itself, out of a lens log: after the codex CLI's last 'codex'
-    line when there is one, without its token count; the end of it if long."""
+    line when there is one, without its token count."""
     lines = log_text.splitlines()
     idx = [i for i, l in enumerate(lines) if l.strip() == "codex"]
     if idx:
@@ -286,10 +288,18 @@ def findings_text(log_text):
             lines = lines[:i]
             break
     lines = [l for l in lines if not l.startswith("REVIEW CHAIN ")]
-    text = "\n".join(lines).strip()
-    if len(text) > MAX_FINDING_BYTES:
-        text = "[earlier part cut]\n" + text[-MAX_FINDING_BYTES:]
-    return text
+    return "\n".join(lines).strip()
+
+
+def stored_text(text):
+    """What is kept of a REJECT for later rounds: all of it when short, else
+    every FINDING line (so no finding loses its text) and then the end."""
+    if len(text) <= MAX_FINDING_BYTES:
+        return text
+    heads = [l[:400] for l in text.splitlines() if FINDING_RE.match(l)]
+    keep = "\n".join(heads)
+    tail = text[-max(1000, MAX_FINDING_BYTES - len(keep)):]
+    return "%s\n[... the review is cut here; its end follows ...]\n%s" % (keep, tail)
 
 
 def last_verdict(text):
@@ -430,6 +440,8 @@ def cmd_plan(args):
         write(prev_diff, st["_diff"])
         if not _apply(snap, os.path.join(work, "i", "prev"), prev_diff):
             all_full("the last reviewed diff no longer rebuilds from repo_dir")
+        elif head_fingerprint(base_fp, os.path.join(work, "i", "prev"), old_paths) != st.get("head_fp"):
+            all_full("the saved review state does not match its own diff")
         else:
             idiff = interdiff(os.path.join(work, "i"))
             share = len(idiff.encode()) / max(1, len(full_text.encode()))
@@ -445,7 +457,9 @@ def cmd_plan(args):
                 for lens, rv in reviewers.items():
                     e = (st.get("lenses") or {}).get(lens)
                     why = None
-                    if not e or not e.get("chain"):
+                    if rv.split(":", 1)[0] == "openrouter":
+                        why = "this reviewer cannot open files, so it reviews in full"
+                    elif not e or not e.get("chain"):
                         why = "the last review of this lens gave no verdict" if e and e.get("broken") else \
                               "no earlier review of this lens"
                     elif e.get("reviewer") != rv:
@@ -526,7 +540,7 @@ def _lens_outcome(lens, out):
     except OSError:
         return None, "", log
     v = last_verdict(text)
-    if not v or NO_REVIEW_RE.search(v[1]):
+    if not v or v[0] not in ("APPROVE", "REJECT") or NO_REVIEW_RE.search(v[1]):
         return None, "", log
     return v[0], findings_text(text), log
 
@@ -564,7 +578,7 @@ def cmd_record(args):
             verdict, text, log = _lens_outcome(lens, args.out)
             mode = p["mode"]
             pending = p.get("pending") or []
-            own = [{"round": rnd, "mode": mode.lower(), "verdict": verdict, "text": text,
+            own = [{"round": rnd, "mode": mode.lower(), "verdict": verdict, "text": stored_text(text),
                     "ids": finding_ids(text)}] if verdict == "REJECT" else []
             if mode == "DELTA" and verdict and pending:
                 fixed, _not_fixed = answers(text)
