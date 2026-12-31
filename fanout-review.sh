@@ -85,9 +85,44 @@ D="$ARL_LENS_DATA"
 U="$ARL_LENS_UI"
 RULES="$ARL_LENS_RULES"
 
+# A Codex reviewer runs without the user's config (Curran 2026-12-30): plain
+# `codex exec` loaded ~/.codex/config.toml with its MCP servers, plugins and
+# hooks (which ran on every review), plus web search and image tools. Proven
+# on codex-cli 0.167.1 with throwaway files: with these flags no hook ran, a
+# repo .codex MCP server did not start, the repo's AGENTS.md was not loaded,
+# and the web, image and goal tools were gone. The read-only sandbox still lets
+# a lens read files outside the repo, and the global AGENTS.md in CODEX_HOME
+# still loads; see the README.
+CODEX_LIMITS=(--ignore-user-config --ignore-rules -c project_doc_max_bytes=0 -c web_search=disabled)
+for _f in hooks plugins apps browser_use browser_use_external computer_use in_app_browser memories \
+          multi_agent skill_search skill_mcp_dependency_install image_generation goals; do
+  CODEX_LIMITS+=(--disable "$_f")
+done
+# The few user settings a review still needs, read from the config it skips:
+# the Windows sandbox the review relay depends on, the login method, the
+# reasoning effort and the service tier. Simple scalar values only.
+_codex_cfg="${CODEX_HOME:-${HOME:-}/.codex}/config.toml"
+if [ -f "$_codex_cfg" ]; then
+  while IFS= read -r _kv; do
+    [ -n "$_kv" ] && CODEX_LIMITS+=(-c "$_kv")
+  done < <(awk '
+    /^[[:space:]]*\[/ { sect = $0; gsub(/^[[:space:]]*\[|\][[:space:]]*$/, "", sect); next }
+    /^[[:space:]]*(#|$)/ { next }
+    {
+      line = $0; sub(/[[:space:]]+#.*$/, "", line)
+      if (!match(line, /^[[:space:]]*[A-Za-z_]+[[:space:]]*=[[:space:]]*/)) next
+      key = line; sub(/[[:space:]]*=.*$/, "", key); gsub(/[[:space:]]/, "", key)
+      val = substr(line, RLENGTH + 1); sub(/[[:space:]]+$/, "", val)
+      if (val !~ /^("[^"]*"|[A-Za-z0-9_.-]+)$/) next
+      full = (sect == "" ? key : sect "." key)
+      if (full == "windows.sandbox" || full == "forced_login_method" || full == "model_reasoning_effort" || full == "service_tier")
+        print full "=" val
+    }' "$_codex_cfg" | tr -d '\r')
+fi
+
 run() {
   local name="$1"; local lens="$2"
-  cat "$DIFF" | codex exec -s read-only --skip-git-repo-check --model "${ARL_CODEX_MODEL:-gpt-6.1-sol}" \
+  cat "$DIFF" | codex exec -s read-only --skip-git-repo-check --model "${ARL_CODEX_MODEL:-gpt-6.1-sol}" "${CODEX_LIMITS[@]}" \
     "You are the ${name} lens of a parallel adversarial code review. ${lens} ${EXTRA} ${RULES}" \
     > "${OUT}.${name}.log" 2>&1
 }
