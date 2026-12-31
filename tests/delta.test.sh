@@ -16,6 +16,21 @@ fails=0
 ok()  { printf '  ok   %s\n' "$1"; }
 bad() { printf '  FAIL %s\n' "$1"; fails=$((fails + 1)); }
 
+# Portable across GNU and BSD/macOS tools and bash 3.2: no sed -i, md5sum or
+# touch -d, and Python by whichever name runs.
+for PY in ${ARL_PYTHON:-} python3 python py; do
+  command -v "$PY" >/dev/null 2>&1 && "$PY" -c pass >/dev/null 2>&1 && break
+  PY=""
+done
+[ -n "$PY" ] || { echo "no working Python for the test" >&2; exit 2; }
+# The interpreter itself, not a launcher: a shim (~/bin/python3 on the Dev PC)
+# can depend on the HOME the tests replace.
+PY="$("$PY" -c 'import sys; print(sys.executable)' | tr -d '\r')"
+command -v cygpath >/dev/null 2>&1 && PY="$(cygpath -u "$PY")"
+export ARL_TEST_PY="$PY"
+sedi() { sed "$1" "$2" > "$2.sedtmp" && mv "$2.sedtmp" "$2"; }   # sedi <script> <file>
+sum_of() { cat "$@" | cksum; }
+
 work="$(mktemp -d)"
 trap '[ -n "${KEEP:-}" ] || rm -rf "$work"' EXIT
 mkdir -p "$work/bin" "$work/home/.codex" "$work/calls" "$work/say"
@@ -63,15 +78,15 @@ for i in $(seq 1 60); do echo "util $i"; done > "$src/util.py"
 git -C "$src" add -A && git -C "$src" commit -q -m base
 base_sha="$(git -C "$src" rev-parse HEAD)"
 git -C "$src" checkout -q -b feat/x
-sed -i 's/^line 5$/line 5 changed/; s/^line 15$/line 15 changed/; s/^line 25$/line 25 BUG/; s/^line 45$/line 45 changed/' "$src/app.py"
-sed -i 's/^util 10$/util 10 changed/; s/^util 30$/util 30 changed/; s/^util 50$/util 50 changed/' "$src/util.py"
+sedi 's/^line 5$/line 5 changed/; s/^line 15$/line 15 changed/; s/^line 25$/line 25 BUG/; s/^line 45$/line 45 changed/' "$src/app.py"
+sedi 's/^util 10$/util 10 changed/; s/^util 30$/util 30 changed/; s/^util 50$/util 50 changed/' "$src/util.py"
 git -C "$src" commit -q -am v1; v1="$(git -C "$src" rev-parse HEAD)"
-sed -i 's/^line 25 BUG$/line 25 fixed/' "$src/app.py"
+sedi 's/^line 25 BUG$/line 25 fixed/' "$src/app.py"
 git -C "$src" commit -q -am v2; v2="$(git -C "$src" rev-parse HEAD)"
-sed -i 's/^util 40$/util 40 changed/' "$src/util.py"
+sedi 's/^util 40$/util 40 changed/' "$src/util.py"
 git -C "$src" commit -q -am v3; v3="$(git -C "$src" rev-parse HEAD)"
 git -C "$src" checkout -q -b v4 "$v1"
-sed -i 's/^util 40$/util 40 changed/' "$src/util.py"
+sedi 's/^util 40$/util 40 changed/' "$src/util.py"
 git -C "$src" commit -q -am v4; v4="$(git -C "$src" rev-parse HEAD)"
 git -C "$src" checkout -q feat/x
 for v in v1 v2 v3 v4; do
@@ -79,7 +94,7 @@ for v in v1 v2 v3 v4; do
 done
 base="$work/base"; mkdir -p "$base"
 git -C "$src" archive "$base_sha" | tar -x -C "$base"
-base_sum="$(cat "$base"/*.py | md5sum)"
+base_sum="$(sum_of "$base"/*.py)"
 
 # run <name> [VAR=value ...] -- run the gate on <diff> from <cwd>.
 run() {   # run <name> <diff> <cwd> [VAR=value ...]
@@ -135,7 +150,7 @@ grep -q '^\.arl-review$' "$(file_of correctness ls)" && ok "with the whole pull-
 [ "$(verdict r2 correctness)" = "VERDICT: APPROVE" ] && ok "a confirmed fix clears the REJECT" || bad "r2 correctness: $(verdict r2 correctness)"
 grep -qE '^REVIEW CHAIN \(correctness, [^)]*\): full@[0-9a-f]{12} REJECT -> delta@[0-9a-f]{12} APPROVE' "$work/out.r2.correctness.log" \
   && ok "the chain runs from the full review to this head" || bad "chain: $(grep CHAIN "$work/out.r2.correctness.log")"
-[ "$(cat "$base"/*.py | md5sum)" = "$base_sum" ] && ok "repo_dir is untouched" || bad "repo_dir changed"
+[ "$(sum_of "$base"/*.py)" = "$base_sum" ] && ok "repo_dir is untouched" || bad "repo_dir changed"
 
 # --- an APPROVE that does not confirm the fix is a REJECT ------------------------------
 say correctness 'FINDING 1: finding-A on line 25\nFINDING 2: finding-B in util\nVERDICT: REJECT -- finding-A and finding-B\n'
@@ -180,7 +195,7 @@ run f3 "$work/v2.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k1 ARL_DELTA_MAX_SHARE
 full_because f3 'the change since the last review is .* of the full diff' "$work/v2.diff" "a delta that is most of the diff"
 run f4 "$work/v3.diff" "$work" ARL_DELTA=1
 full_because f4 'no review key' "$work/v3.diff" "no key and no git branch to name one"
-touch -d '2001-01-01' "$base/util.py"
+touch -t 200101010000 "$base/util.py"
 run f5 "$work/v2.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k1
 full_because f5 'the base changed' "$work/v2.diff" "repo_dir (the base) changed"
 printf '## Rules\npaths: *\nrule one\n' > "$work/rules.md"
@@ -193,10 +208,10 @@ run f7a "$work/v3.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k1 ARL_RULES_FILE="$w
 run f7 "$work/v2.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k1 ARL_RULES_FILE="$work/rules.md"
 grep -q 'delta review: correctness: DELTA' "$work/f7.stdout" && grep -q 'rule two' "$(file_of correctness argv)" \
   && ok "a delta lens gets the rules for the whole pull request" || bad "f7: $(grep 'delta review' "$work/f7.stdout")"
-sed -i 's/Review ONLY data & persistence/Review ONLY data and persistence/' "$work/arl/lenses.sh"
+sedi 's/Review ONLY data & persistence/Review ONLY data and persistence/' "$work/arl/lenses.sh"
 run f8 "$work/v3.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k1 ARL_RULES_FILE="$work/rules.md"
 full_because f8 'the review briefs changed' "$work/v3.diff" "changed briefs"
-sed -i 's/Review ONLY data and persistence/Review ONLY data \& persistence/' "$work/arl/lenses.sh"
+sedi 's/Review ONLY data and persistence/Review ONLY data \& persistence/' "$work/arl/lenses.sh"
 
 # A lens whose last round produced no verdict reviews in full; the others go on.
 printf '' > "$work/say/data"
@@ -229,7 +244,7 @@ stdin_of correctness | grep -q 'first-blocker' && verdict k5b correctness | grep
 quiet
 run k6a "$work/v1.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k6
 sf="$(grep -l '"key": "k6"' "$work"/state/*/state.json)"
-python - "$sf" "$work/v2.diff" <<'PY'
+"$PY" - "$sf" "$work/v2.diff" <<'PY'
 import json, sys
 st = json.load(open(sys.argv[1])); st["diff"] = open(sys.argv[2]).read()
 json.dump(st, open(sys.argv[1], "w"))
@@ -242,21 +257,21 @@ grep -q 'delta review: correctness: FULL -- the saved review state does not matc
 mkdir -p "$work/or"
 ( cd "$work" && . "$work/arl/lenses.sh" \
     && export ARL_LENS_CORRECTNESS ARL_LENS_DATA ARL_LENS_UI ARL_LENS_RULES ARL_LENS_RULES_CLAUDE ARL_DELTA_FINDING_RULE \
-    && python "$work/arl/review_delta.py" plan --key k5 --state "$work/state" \
+    && "$PY" "$work/arl/review_delta.py" plan --key k5 --state "$work/state" \
     --diff "$work/v3.diff" --repo "$base" --work "$work/or" \
     --reviewers "correctness=codex:gpt-6.1-sol,data=openrouter:openai/gpt-6.1-sol,ui=codex:gpt-6.1-sol" ) > "$work/or.out" 2>&1
 grep -q 'data: FULL -- this reviewer cannot open files' "$work/or.out" && ok "an OpenRouter lens is never a delta" \
   || bad "or: $(cat "$work/or.out")"
 ( cd "$work" && . "$work/arl/lenses.sh" \
     && export ARL_LENS_CORRECTNESS ARL_LENS_DATA ARL_LENS_UI ARL_LENS_RULES ARL_LENS_RULES_CLAUDE ARL_DELTA_FINDING_RULE \
-    && python "$work/arl/review_delta.py" plan --key k5 --state "$work/state" \
+    && "$PY" "$work/arl/review_delta.py" plan --key k5 --state "$work/state" \
     --diff "$work/v3.diff" --repo "$base" --work "$work/gm" \
     --reviewers "correctness=codex:gpt-6.1-sol,data=gemini:gemini-4-neon-high,ui=codex:gpt-6.1-sol" ) > "$work/gm.out" 2>&1
 grep -q 'data: FULL -- this reviewer cannot open files' "$work/gm.out" && ok "nor is a Gemini panel lens (it has no files either)" \
   || bad "gm: $(cat "$work/gm.out")"
 
 # The interdiff names each file once, even one under a real new/ or prev/ folder.
-( cd "$work/arl" && python -c '
+( cd "$work/arl" && "$PY" -c '
 from review_delta import _fix_paths as f
 cases = {
   "--- a/prev/new/app.py": "--- a/new/app.py",
@@ -305,7 +320,7 @@ cat > "$work/bin/agy" <<'STUB'
 d="$ARL_STUB_DIR"
 cat > "$d/calls/agy.$$.in"
 r="$d/say/sidecar"; [ -f "$r" ] || r=/dev/null
-python - "$r" <<'PY'
+"$ARL_TEST_PY" - "$r" <<'PY'
 import json, sys
 text = open(sys.argv[1]).read() or "checked the data and ui briefs\nVERDICT: APPROVE\n"
 print(json.dumps({"event": "init", "init": {"tools": ["read_file"], "permission_mode": "request-review"}}))
