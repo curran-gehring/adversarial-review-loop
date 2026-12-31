@@ -70,7 +70,11 @@ sed -i 's/^line 25 BUG$/line 25 fixed/' "$src/app.py"
 git -C "$src" commit -q -am v2; v2="$(git -C "$src" rev-parse HEAD)"
 sed -i 's/^util 40$/util 40 changed/' "$src/util.py"
 git -C "$src" commit -q -am v3; v3="$(git -C "$src" rev-parse HEAD)"
-for v in v1 v2 v3; do
+git -C "$src" checkout -q -b v4 "$v1"
+sed -i 's/^util 40$/util 40 changed/' "$src/util.py"
+git -C "$src" commit -q -am v4; v4="$(git -C "$src" rev-parse HEAD)"
+git -C "$src" checkout -q feat/x
+for v in v1 v2 v3 v4; do
   git -C "$src" -c core.autocrlf=false diff --no-color "$base_sha" "${!v}" > "$work/$v.diff"
 done
 base="$work/base"; mkdir -p "$base"
@@ -305,8 +309,17 @@ grep -q 'delta review: sidecar: DELTA' "$work/s2.stdout" && printf '%s' "$req" |
   && ok "the sidecar gets a delta with its open findings" || bad "s2: $(grep 'delta review' "$work/s2.stdout")"
 verdict s2 data | grep -q 'gemini sidecar.*not confirmed fixed: R1.1' \
   && ok "and its unconfirmed APPROVE still counts as a REJECT" || bad "s2 data: $(verdict s2 data)"
-say sidecar 'PRIOR R1.1: FIXED\nVERDICT: APPROVE\n'
-sc s3 "$work/v3.diff" "$work"
+# A sidecar delta too big for one request reviews in full instead, so an open
+# sidecar finding is never dropped unreviewed.
+say sidecar '[data] still finding-S\nVERDICT: REJECT -- finding-S again\n'
+rm -f "$work/calls/"agy.*
+sc s2b "$work/v4.diff" "$work" ARL_GEMINI_SIDECAR_MAX_BYTES=1
+grep -q 'delta review: sidecar: FULL -- its delta did not fit one request' "$work/s2b.stdout" \
+  && verdict s2b data | grep -q 'gemini sidecar (data+ui): .*finding-S again' \
+  && grep -q 'GEMINI_REVIEW CHAIN (sidecar, [^)]*): full@' "$work/out.s2b.gemini-sidecar.log" \
+  && ok "a sidecar delta that needs two requests reviews in full instead" || bad "s2b: $(grep -E 'delta review|sidecar' "$work/s2b.stdout"); $(verdict s2b data)"
+say sidecar 'PRIOR R3.1: FIXED\nVERDICT: APPROVE\n'
+sc s3 "$work/v2.diff" "$work"
 [ "$(verdict s3 data)" = "VERDICT: APPROVE" ] && grep -q '^GEMINI_REVIEW CHAIN (sidecar' "$work/out.s3.gemini-sidecar.log" \
   && ok "a confirmed fix clears it, and the sidecar log states its chain" || bad "s3 data: $(verdict s3 data)"
 

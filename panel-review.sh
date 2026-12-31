@@ -204,6 +204,17 @@ done
 unset IFS
 wait
 
+# A sidecar delta must be one agy request (each part could confirm only its own
+# findings). When it needs more, review in full instead, so an open sidecar
+# finding is never dropped without a review.
+if [ "$delta" = 1 ] && [ "$sidecar_on" = 1 ] && [ "$(cat "$dwork/d/sidecar.mode" 2>/dev/null)" = DELTA ] \
+   && grep -q 'a delta re-review must fit one request' "$OUT.gemini-sidecar.log" 2>/dev/null; then
+  why="its delta did not fit one request, so it reviewed in full"
+  echo "delta review: sidecar: FULL -- $why"
+  "$DPY" "$here/review_delta.py" demote --work "$dwork/d" --lens sidecar --reason "$why" \
+    && "$here/gemini-sidecar.sh" "$DIFF" "$OUT" "$EXTRA" "$REPO" >/dev/null 2>&1
+fi
+
 # agy infrastructure failures (not a REJECT the model actually wrote).
 GEMINI_FAILED='^VERDICT: REJECT -- gemini [a-z]+ lens (failed to run|did not return a successful result|emitted no verdict|could not build its request)'
 

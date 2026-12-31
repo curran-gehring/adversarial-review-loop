@@ -631,6 +631,18 @@ def cmd_record(args):
     return 0
 
 
+def cmd_demote(args):
+    """Record that a lens planned as a delta reviewed in full instead."""
+    path = os.path.join(args.work, "plan.json")
+    with open(path, encoding="utf-8") as fh:
+        plan = json.load(fh)
+    p = plan["lenses"][args.lens]
+    plan["lenses"][args.lens] = {"mode": "FULL", "reason": args.reason, "reviewer": p["reviewer"]}
+    write(path, json.dumps(plan, indent=1))
+    write(os.path.join(args.work, args.lens + ".mode"), "FULL\n")
+    return 0
+
+
 def _force_reject(lens, log, why):
     if lens == SIDECAR:
         _append(log, "GEMINI_SIDECAR: REJECT -- %s\n" % why)
@@ -653,8 +665,12 @@ def main(argv):
     r.add_argument("--work", required=True)
     r.add_argument("--diff", required=True)
     r.add_argument("--out", required=True)
+    m = sub.add_parser("demote")
+    m.add_argument("--work", required=True)
+    m.add_argument("--lens", required=True)
+    m.add_argument("--reason", required=True)
     a = ap.parse_args(argv)
-    return cmd_plan(a) if a.cmd == "plan" else cmd_record(a)
+    return {"plan": cmd_plan, "record": cmd_record, "demote": cmd_demote}[a.cmd](a)
 
 
 if __name__ == "__main__":
