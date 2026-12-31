@@ -93,6 +93,7 @@ chmod 700 "$tmp"
 # --- context: the diff, plus current contents of the files it touches --------
 ctx="$tmp/context.txt"
 {
+  [ -n "${ARL_DELTA_PREFIX:-}" ] && cat -- "$ARL_DELTA_PREFIX"
   printf 'Unified diff under review:\n\n'
   cat "$DIFF"
 

@@ -98,7 +98,7 @@ run() {
     printf '%s\n\n' "$lens"
     [ -n "$EXTRA" ] && printf 'Extra context: %s\n\n' "$EXTRA"
     printf '%s\n\nUnified diff:\n' "$RULES"
-    cat "$DIFF"
+    arl_review_input "$DIFF"
   } | {
     # This side of the pipe is a subshell, so the export stays here; it is
     # not passed as an argument, which would show the token in a process list.

@@ -163,6 +163,17 @@ arl_pick_python() {
 #
 # Verifying rather than trusting the truncation is the point: `: >` can fail on
 # a read-only parent, and `|| true` would turn that into a silent fail-open.
+# arl_review_input <diff> — what a reviewer reads as its diff: the diff itself,
+# after ARL_DELTA_PREFIX when the panel runs this lens as a delta re-review
+# (review_delta.py: the lens's open findings, the files the pull request
+# changes, and the chain so far). Every backend reads its diff through this.
+arl_review_input() {
+  if [ -n "${ARL_DELTA_PREFIX:-}" ]; then
+    cat -- "$ARL_DELTA_PREFIX" || return 1
+  fi
+  cat -- "$1"
+}
+
 # arl_lock_prefix <out_prefix> — take an exclusive lock on an out-prefix.
 # arl_unlock_prefix                — release it (call from an EXIT trap).
 #

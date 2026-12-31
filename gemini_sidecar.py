@@ -411,6 +411,8 @@ def header():
         parts.append(env["ARL_REPO_RULES"].strip())
     if env.get("ARL_RULES"):
         parts.append(env["ARL_RULES"])
+    if env.get("ARL_DELTA_PREFIX"):     # a delta re-review (review_delta.py)
+        parts.append(read_text(env["ARL_DELTA_PREFIX"]).strip())
     return "\n\n".join(x for x in parts if x)
 
 
@@ -559,6 +561,11 @@ def cmd_prepare(args):
     contexts = {id(f): trim([f], head) for f in files}
     head_text = header()
     groups = split_sections(files, contexts, args.max_bytes, head_text)
+    if os.environ.get("ARL_DELTA_PREFIX") and len(groups) > 1:
+        # Each part would be told every open finding, and could confirm only
+        # the ones in its own part: a delta is one request or none.
+        sys.stderr.write("a delta re-review must fit one request; this one needs %d\n" % len(groups))
+        return 3
     parts = []
     for k, group in enumerate(groups, 1):
         prompt = build_prompt(head_text, group, k, len(groups))
