@@ -431,7 +431,8 @@ whenever:**
   a moved merge base or a rebase does to a `git archive` copy;
 - the repository review rules or the review briefs changed;
 - the lens's reviewer changed (family or model), or the lens's reviewer cannot open files
-  (OpenRouter);
+  (OpenRouter, and Gemini panel lenses, which see only their prompt; the Gemini sidecar
+  reads a curated copy and does get deltas);
 - the lens's last round gave no verdict: it crashed, its verdict was neither APPROVE nor
   REJECT, a fallback reviewer answered, or the sidecar was stopped, skipped or did not run;
 - the saved state does not match its own diff;

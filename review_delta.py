@@ -457,7 +457,9 @@ def cmd_plan(args):
                 for lens, rv in reviewers.items():
                     e = (st.get("lenses") or {}).get(lens)
                     why = None
-                    if rv.split(":", 1)[0] == "openrouter":
+                    # OpenRouter and the gemini panel backend see only what the
+                    # prompt holds, so a delta would hide the rest of the PR.
+                    if lens != SIDECAR and rv.split(":", 1)[0] in ("openrouter", "gemini"):
                         why = "this reviewer cannot open files, so it reviews in full"
                     elif not e or not e.get("chain"):
                         why = "the last review of this lens gave no verdict" if e and e.get("broken") else \
@@ -546,8 +548,19 @@ def _lens_outcome(lens, out):
 
 
 def _append(log, text):
+    """Add text on a line of its own: a reply that ends without a newline
+    must not have its VERDICT line run into what follows."""
+    sep = ""
+    try:
+        with open(log, "rb") as fh:
+            fh.seek(0, os.SEEK_END)
+            if fh.tell():
+                fh.seek(-1, os.SEEK_END)
+                sep = "" if fh.read(1) == b"\n" else "\n"
+    except OSError:
+        pass
     with open(log, "a", encoding="utf-8", newline="\n") as fh:
-        fh.write(text)
+        fh.write(sep + text)
 
 
 def cmd_record(args):

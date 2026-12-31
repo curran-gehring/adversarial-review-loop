@@ -243,6 +243,21 @@ mkdir -p "$work/or"
     --reviewers "correctness=codex:gpt-6.1-sol,data=openrouter:openai/gpt-6.1-sol,ui=codex:gpt-6.1-sol" ) > "$work/or.out" 2>&1
 grep -q 'data: FULL -- this reviewer cannot open files' "$work/or.out" && ok "an OpenRouter lens is never a delta" \
   || bad "or: $(cat "$work/or.out")"
+( cd "$work" && . "$work/arl/lenses.sh" \
+    && export ARL_LENS_CORRECTNESS ARL_LENS_DATA ARL_LENS_UI ARL_LENS_RULES ARL_LENS_RULES_CLAUDE ARL_DELTA_FINDING_RULE \
+    && python "$work/arl/review_delta.py" plan --key k5 --state "$work/state" \
+    --diff "$work/v3.diff" --repo "$base" --work "$work/gm" \
+    --reviewers "correctness=codex:gpt-6.1-sol,data=gemini:gemini-4-neon-high,ui=codex:gpt-6.1-sol" ) > "$work/gm.out" 2>&1
+grep -q 'data: FULL -- this reviewer cannot open files' "$work/gm.out" && ok "nor is a Gemini panel lens (it has no files either)" \
+  || bad "gm: $(cat "$work/gm.out")"
+
+# A pull request that only adds files still gets deltas.
+printf 'diff --git a/n1.txt b/n1.txt\nnew file mode 100644\n--- /dev/null\n+++ b/n1.txt\n@@ -0,0 +1,3 @@\n+a\n+b\n+c\n' > "$work/n1.diff"
+{ cat "$work/n1.diff"; printf 'diff --git a/n2.txt b/n2.txt\nnew file mode 100644\n--- /dev/null\n+++ b/n2.txt\n@@ -0,0 +1 @@\n+d\n'; } > "$work/n2.diff"
+run k7a "$work/n1.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k7 ARL_DELTA_MAX_SHARE=0.9
+run k7b "$work/n2.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k7 ARL_DELTA_MAX_SHARE=0.9
+grep -q 'delta review: correctness: DELTA' "$work/k7b.stdout" && ok "a pull request of new files only gets a delta" \
+  || bad "k7b: $(grep 'delta review' "$work/k7b.stdout")"
 
 # --- the caller's git branch names the review when no key is given -------------------
 run g1 "$work/v1.diff" "$src" ARL_DELTA=1
@@ -257,6 +272,12 @@ ls "$work/calls/" | grep -q '^claude\.' && stdin_of correctness | grep -q 'ONLY 
   && grep -q 'delta review: ui: DELTA' "$work/c2.stdout" && ok "Claude lenses get the delta too" || bad "c2: $(grep 'delta review' "$work/c2.stdout")"
 grep -q '^line 25 BUG$' "$(file_of ui app)" \
   && ok "in the copy at the previous head" || bad "claude ran in $(cat "$(file_of ui pwd)")"
+# A reply with no final newline keeps its verdict when the chain is added.
+printf 'checked\nVERDICT: APPROVE' > "$work/say/ui"
+run c3 "$work/v3.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=kc ARL_PRIMARY_MODEL=codex
+[ "$(verdict c3 ui)" = "VERDICT: APPROVE" ] && grep -q '^REVIEW CHAIN (ui' "$work/out.c3.ui.log" \
+  && ok "a verdict with no final newline survives the chain line" || bad "c3 ui: $(tail -2 "$work/out.c3.ui.log")"
+quiet
 
 # --- the Gemini sidecar keeps its own chain ------------------------------------------
 cat > "$work/bin/agy" <<'STUB'
