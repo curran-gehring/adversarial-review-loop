@@ -255,6 +255,22 @@ grep -q 'data: FULL -- this reviewer cannot open files' "$work/or.out" && ok "an
 grep -q 'data: FULL -- this reviewer cannot open files' "$work/gm.out" && ok "nor is a Gemini panel lens (it has no files either)" \
   || bad "gm: $(cat "$work/gm.out")"
 
+# The interdiff names each file once, even one under a real new/ or prev/ folder.
+( cd "$work/arl" && python -c '
+from review_delta import _fix_paths as f
+cases = {
+  "--- a/prev/new/app.py": "--- a/new/app.py",
+  "+++ b/new/prev/x.py": "+++ b/prev/x.py",
+  "diff --git a/prev/new/app.py b/prev/new/app.py": "diff --git a/new/app.py b/new/app.py",
+  "diff --git a/prev/src/a.py b/new/src/a.py": "diff --git a/src/a.py b/src/a.py",
+  "diff --git \"a/prev/caf\\303\\251\" \"b/new/caf\\303\\251\"": "diff --git \"a/caf\\303\\251\" \"b/caf\\303\\251\"",
+  "--- /dev/null": "--- /dev/null",
+}
+bad = [(k, f(k), v) for k, v in cases.items() if f(k) != v]
+print("BAD", bad) if bad else print("ALL OK")
+' ) > "$work/fix.out" 2>&1
+grep -q '^ALL OK' "$work/fix.out" && ok "each interdiff path loses exactly its temporary prefix" || bad "paths: $(cat "$work/fix.out")"
+
 # A pull request that only adds files still gets deltas.
 printf 'diff --git a/n1.txt b/n1.txt\nnew file mode 100644\n--- /dev/null\n+++ b/n1.txt\n@@ -0,0 +1,3 @@\n+a\n+b\n+c\n' > "$work/n1.diff"
 { cat "$work/n1.diff"; printf 'diff --git a/n2.txt b/n2.txt\nnew file mode 100644\n--- /dev/null\n+++ b/n2.txt\n@@ -0,0 +1 @@\n+d\n'; } > "$work/n2.diff"

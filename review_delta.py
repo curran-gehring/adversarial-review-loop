@@ -219,17 +219,17 @@ def head_fingerprint(base_fp, head_dir, paths):
 HDR_RE = re.compile(r'^(diff --git |--- |\+\+\+ )(.*)$')
 
 
+TMP_PREFIX_RE = re.compile(r'(^|[ "])([ab]/)(?:prev|new)/')
+
+
 def _fix_paths(line):
-    """git diff --no-index names files a/prev/x and b/new/x; make them a/x, b/x."""
+    """git diff --no-index names files a/prev/x and b/new/x; make them a/x, b/x.
+    Each path loses exactly one temporary folder, so a real new/ or prev/
+    folder in the repository keeps its name."""
     m = HDR_RE.match(line)
     if not m:
         return line
-    rest = m.group(2)
-    for pre in ("a/prev/", "b/prev/", "a/new/", "b/new/"):
-        rest = rest.replace('"' + pre, '"' + pre[:2]).replace(" " + pre, " " + pre[:2])
-        if rest.startswith(pre):
-            rest = pre[:2] + rest[len(pre):]
-    return m.group(1) + rest
+    return m.group(1) + TMP_PREFIX_RE.sub(r"\1\2", m.group(2))
 
 
 def interdiff(work):
