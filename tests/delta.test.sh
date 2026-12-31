@@ -110,7 +110,7 @@ grep -qE '^REVIEW CHAIN \(correctness, codex:[^)]*\): full@[0-9a-f]{12} REJECT' 
 [ "$(cat "$(file_of data pwd)")" = "$(cd "$base" && pwd)" ] && ok "a full review runs in repo_dir" || bad "full ran in $(cat "$(file_of data pwd)")"
 
 # --- round 2: a delta ----------------------------------------------------------------
-say correctness 'PRIOR 1: FIXED -- line 25\nPRIOR FINDINGS: ALL FIXED\nVERDICT: APPROVE\n'
+say correctness 'PRIOR R1.1: FIXED -- line 25\nVERDICT: APPROVE\n'
 run r2 "$work/v2.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k1
 [ "$(calls stdin)" -eq 3 ] && ok "round 2 re-runs every lens, approved ones too" || bad "round 2 ran $(calls stdin) lenses"
 s="$(stdin_of correctness)"
@@ -120,6 +120,8 @@ printf '%s' "$s" | grep -q 'line 5 changed' && bad "the delta repeated an unchan
 printf '%s' "$s" | grep -q 'BUG-ONE finding' && ok "it carries the lens's open findings" || bad "no prior findings in stdin"
 printf '%s' "$s" | grep -q '^- app.py$' && ok "and lists every file the pull request changes" || bad "no file list"
 stdin_of data | grep -q 'no open findings' && ok "an approving lens is told it has none" || bad "data stdin: $(stdin_of data | head -20)"
+printf '%s' "$s" | grep -q 'R1.1' && ok "the open finding is named R1.1 (round 1, finding 1)" || bad "no finding id in stdin"
+grep -q 'FINDING n:' "$(file_of data argv)" && ok "every lens is asked to number its blocking findings" || bad "no FINDING rule in the prompt"
 grep -q 'DELTA RE-REVIEW' "$(file_of correctness argv)" && grep -q 'covers the WHOLE pull request' "$(file_of correctness argv)" \
   && ok "the brief says the verdict covers the whole pull request" || bad "no delta brief in the prompt"
 pw="$(cat "$(file_of correctness pwd)")"
@@ -132,21 +134,25 @@ grep -qE '^REVIEW CHAIN \(correctness, [^)]*\): full@[0-9a-f]{12} REJECT -> delt
 [ "$(cat "$base"/*.py | md5sum)" = "$base_sum" ] && ok "repo_dir is untouched" || bad "repo_dir changed"
 
 # --- an APPROVE that does not confirm the fix is a REJECT ------------------------------
-say correctness 'finding-A on line 25\nVERDICT: REJECT -- finding-A\n'
+say correctness 'FINDING 1: finding-A on line 25\nFINDING 2: finding-B in util\nVERDICT: REJECT -- finding-A and finding-B\n'
 run k2a "$work/v1.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k2
-say correctness 'looks fine now\nVERDICT: APPROVE\n'
+say correctness 'looks fine now\nPRIOR FINDINGS: ALL FIXED\nVERDICT: APPROVE\n'
 run k2b "$work/v2.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k2
-verdict k2b correctness | grep -q '^VERDICT: REJECT -- delta re-review: ' \
-  && ok "an APPROVE without confirming each finding counts as REJECT" || bad "k2b: $(verdict k2b correctness)"
-say correctness 'PRIOR 1: FIXED\nPRIOR 2: NOT FIXED -- still\nPRIOR FINDINGS: ALL FIXED\nVERDICT: APPROVE\n'
+verdict k2b correctness | grep -q '^VERDICT: REJECT -- delta re-review: .*R1.1.*R1.2' \
+  && ok "an APPROVE that does not confirm each finding by id counts as REJECT" || bad "k2b: $(verdict k2b correctness)"
+say correctness 'PRIOR R1.1: FIXED\nVERDICT: APPROVE\n'
 run k2c "$work/v3.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k2
-stdin_of correctness | grep -q 'finding-A' && ok "an unconfirmed finding stays open into the next round" || bad "finding-A dropped"
-verdict k2c correctness | grep -q '^VERDICT: REJECT' && ok "a NOT FIXED line keeps it rejected" || bad "k2c: $(verdict k2c correctness)"
-say correctness 'PRIOR 1: FIXED\nPRIOR FINDINGS: ALL FIXED\nVERDICT: APPROVE\n'
+stdin_of correctness | grep -q 'finding-B' && ok "an unconfirmed finding stays open into the next round" || bad "finding-B dropped"
+verdict k2c correctness | grep -q '^VERDICT: REJECT -- delta re-review: .*R1.2' && ! verdict k2c correctness | grep -q 'R1.1' \
+  && ok "confirming one of two keeps only the other open" || bad "k2c: $(verdict k2c correctness)"
+say correctness 'PRIOR R1.2: NOT FIXED -- still\nVERDICT: APPROVE\n'
 cp "$work/v3.diff" "$work/v3b.diff"; printf 'diff --git a/new.txt b/new.txt\nnew file mode 100644\n--- /dev/null\n+++ b/new.txt\n@@ -0,0 +1 @@\n+hello\n' >> "$work/v3b.diff"
-run k2d "$work/v3b.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k2
-[ "$(verdict k2d correctness)" = "VERDICT: APPROVE" ] && ok "confirming every finding clears it" || bad "k2d: $(verdict k2d correctness)"
-grep -qE 'full@[0-9a-f]{12} REJECT -> delta@[0-9a-f]{12} REJECT -> delta@[0-9a-f]{12} REJECT -> delta@[0-9a-f]{12} APPROVE' \
+run k2x "$work/v3b.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k2
+verdict k2x correctness | grep -q '^VERDICT: REJECT' && ok "a NOT FIXED answer keeps it rejected" || bad "k2x: $(verdict k2x correctness)"
+say correctness 'PRIOR R1.2: FIXED\nVERDICT: APPROVE\n'
+run k2d "$work/v3.diff" "$work" ARL_DELTA=1 ARL_REVIEW_KEY=k2
+[ "$(verdict k2d correctness)" = "VERDICT: APPROVE" ] && ok "confirming the last one clears it" || bad "k2d: $(verdict k2d correctness)"
+grep -qE 'full@[0-9a-f]{12} REJECT -> delta@[0-9a-f]{12} REJECT -> delta@[0-9a-f]{12} REJECT -> delta@[0-9a-f]{12} REJECT -> delta@[0-9a-f]{12} APPROVE' \
   "$work/out.k2d.correctness.log" && ok "and the chain shows every round" || bad "chain: $(grep CHAIN "$work/out.k2d.correctness.log")"
 
 # --- when a delta is not safe, the review is full and says why ----------------------
@@ -235,9 +241,9 @@ req="$(cat "$work/calls/"agy.*.in 2>/dev/null)"
 grep -q 'delta review: sidecar: DELTA' "$work/s2.stdout" && printf '%s' "$req" | grep -q 'finding-S' \
   && printf '%s' "$req" | grep -q 'ONLY what changed since your last review' \
   && ok "the sidecar gets a delta with its open findings" || bad "s2: $(grep 'delta review' "$work/s2.stdout")"
-verdict s2 data | grep -q 'gemini sidecar.*not each confirmed fixed' \
+verdict s2 data | grep -q 'gemini sidecar.*not confirmed fixed: R1.1' \
   && ok "and its unconfirmed APPROVE still counts as a REJECT" || bad "s2 data: $(verdict s2 data)"
-say sidecar 'PRIOR 1: FIXED\nPRIOR FINDINGS: ALL FIXED\nVERDICT: APPROVE\n'
+say sidecar 'PRIOR R1.1: FIXED\nVERDICT: APPROVE\n'
 sc s3 "$work/v3.diff" "$work"
 [ "$(verdict s3 data)" = "VERDICT: APPROVE" ] && grep -q '^GEMINI_REVIEW CHAIN (sidecar' "$work/out.s3.gemini-sidecar.log" \
   && ok "a confirmed fix clears it, and the sidecar log states its chain" || bad "s3 data: $(verdict s3 data)"

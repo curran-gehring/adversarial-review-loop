@@ -405,11 +405,14 @@ under a per-key lock.
 Lenses that approved last round still re-run as deltas, so the final 3/3 is always on the
 exact head.
 
-**Findings are cleared only when confirmed.** A lens with open findings must answer each
-one with a `PRIOR n: FIXED` or `PRIOR n: NOT FIXED -- <why>` line, then write `PRIOR
-FINDINGS: ALL FIXED`. An APPROVE without that line, or with any NOT FIXED line, is
-turned into `VERDICT: REJECT -- delta re-review: ...`, and the findings stay open into
-the next round.
+**Findings are cleared only when confirmed, one by one.** With `ARL_DELTA=1` every review
+puts each blocking finding on its own line, `FINDING n:` (`ARL_DELTA_FINDING_RULE` in
+`lenses.sh`). Finding n of round k gets the id `R<k>.<n>`; a REJECT that numbered nothing
+counts as one finding. A delta lens is shown the ids that are still open and must answer
+each one on its own line, `PRIOR R<k>.<n>: FIXED` or `PRIOR R<k>.<n>: NOT FIXED -- <why>`.
+Only a finding's own FIXED line closes it. The rest stay open into the next round, and an
+APPROVE that leaves any open is turned into
+`VERDICT: REJECT -- delta re-review: earlier findings not confirmed fixed: R1.2, ...`.
 
 **Every lens log states its chain**, for example
 `REVIEW CHAIN (correctness, codex:gpt-6.1-sol): full@1a2b3c4d5e6f REJECT -> delta@7a8b9c0d1e2f APPROVE; base 3c4d5e6f7a8b`.

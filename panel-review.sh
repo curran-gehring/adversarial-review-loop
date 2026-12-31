@@ -136,12 +136,18 @@ if [ "${ARL_DELTA:-0}" = 1 ]; then
     unset IFS
     [ "$sidecar_on" = 1 ] && reviewers="$reviewers,sidecar=gemini:${ARL_GEMINI_MODEL:-gemini-4-neon-high}"
     force=""; [ "${ARL_REVIEW_FULL:-0}" = 1 ] && force="--force-full"
+    # Every lens, full or delta, numbers its blocking findings, so a later
+    # delta can answer each one by id.
+    EXTRA="$EXTRA${EXTRA:+
+
+}$ARL_DELTA_FINDING_RULE"
     DPY="$(arl_pick_python)" || DPY=""
     # The rules for the whole pull request, read once from the base, for the
     # delta lenses: their own diff names only the files changed since.
     if [ -n "$DPY" ] && EXTRA_RULES="$(arl_with_repo_rules "$EXTRA" "$DIFF" "$REPO")" \
       && ARL_LENS_CORRECTNESS="$ARL_LENS_CORRECTNESS" ARL_LENS_DATA="$ARL_LENS_DATA" ARL_LENS_UI="$ARL_LENS_UI" \
          ARL_LENS_RULES="$ARL_LENS_RULES" ARL_LENS_RULES_CLAUDE="${ARL_LENS_RULES_CLAUDE:-}" \
+         ARL_DELTA_FINDING_RULE="$ARL_DELTA_FINDING_RULE" \
          "$DPY" "$here/review_delta.py" plan --key "${ARL_REVIEW_KEY:-}" --state "${ARL_DELTA_STATE:-$HOME/.arl-review-state}" \
            --diff "$DIFF" --repo "$REPO" --work "$dwork/d" --reviewers "$reviewers" $force > "$dwork/plan.out" 2> "$dwork/plan.err"; then
       delta=1

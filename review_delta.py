@@ -32,7 +32,7 @@ from concurrent.futures import ThreadPoolExecutor
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from gemini_sidecar import parse_diff, diff_paths, read_text, _git_env, WALK_ONLY_DIRS  # noqa: E402
 
-DELTA_VERSION = "1"            # bump when the delta prompt changes: forces full reviews
+DELTA_VERSION = "2"            # bump when the delta prompt changes: forces full reviews
 MAX_PENDING_BYTES = 16000      # open findings above this make the next review full
 MAX_FINDING_BYTES = 6000       # kept per round, from the end of the review
 MAX_BASE_FILES = 200000
@@ -44,8 +44,11 @@ VERDICT_RE = re.compile(r"^\s*VERDICT\s*:\s*([A-Za-z]+)(.*)$")
 NO_REVIEW_RE = re.compile(
     r"panel produced no verdict|reviewer unavailable|emitted no verdict|failed to run|"
     r"did not return a successful result|could not build its request|codex reviewer unavailable", re.I)
-CONFIRM_RE = re.compile(r"^[\s>*_`-]*PRIOR FINDINGS[\s*_`]*:[\s*_`]*ALL FIXED\b", re.I | re.M)
-NOT_FIXED_RE = re.compile(r"^[\s>*_`-]*PRIOR[^:\n]*:[\s*_`]*NOT FIXED\b", re.I | re.M)
+# Every review under ARL_DELTA=1 numbers its blocking findings (ARL_DELTA_FINDING_RULE
+# in lenses.sh), so each one has an id, R<round>.<n>, that a later delta must
+# answer on its own line. A finding closes only on its own FIXED line.
+FINDING_RE = re.compile(r"^[\s>*_`#-]*FINDING\s+(\d+)[\s*_`]*:", re.I | re.M)
+PRIOR_RE = re.compile(r"^[\s>*_`-]*PRIOR\s+R(\d+)\.(\d+)[\s*_`]*:[\s*_`]*(NOT\s+FIXED|FIXED)\b", re.I | re.M)
 
 
 def sha(data):
@@ -97,7 +100,8 @@ def rules_fingerprint(repo):
 
 def briefs_fingerprint(here):
     parts = [DELTA_VERSION]
-    for k in ("ARL_LENS_CORRECTNESS", "ARL_LENS_DATA", "ARL_LENS_UI", "ARL_LENS_RULES", "ARL_LENS_RULES_CLAUDE"):
+    for k in ("ARL_LENS_CORRECTNESS", "ARL_LENS_DATA", "ARL_LENS_UI", "ARL_LENS_RULES", "ARL_LENS_RULES_CLAUDE",
+              "ARL_DELTA_FINDING_RULE"):
         parts.append(k + "=" + os.environ.get(k, ""))
     for f in ("gemini_sidecar.py",):   # the sidecar's prompt is written there
         try:
@@ -297,6 +301,26 @@ def last_verdict(text):
     return v
 
 
+def finding_ids(text):
+    """The finding numbers a REJECT gave (FINDING n: lines), or [1] when it
+    numbered none: the review as a whole is then one finding."""
+    ids = sorted({int(m.group(1)) for m in FINDING_RE.finditer(text)})
+    return ids or [1]
+
+
+def answers(text):
+    """({(round, n) answered FIXED}, {(round, n) answered NOT FIXED})."""
+    fixed, not_fixed = set(), set()
+    for m in PRIOR_RE.finditer(text):
+        rid = (int(m.group(1)), int(m.group(2)))
+        (not_fixed if m.group(3).upper().startswith("NOT") else fixed).add(rid)
+    return fixed - not_fixed, not_fixed
+
+
+def open_ids(pending):
+    return ["R%d.%d" % (it["round"], n) for it in pending for n in it["ids"]]
+
+
 def chain_text(chain):
     return " -> ".join("%s@%s %s" % (e["mode"], e["head"][:12], e["verdict"]) for e in chain)
 
@@ -316,9 +340,9 @@ def brief(lens, pending):
             "open any file the pull request changes; the whole pull-request diff against its base is "
             ".arl-review/pr.diff." % (who, where))
     if pending:
-        text += (" For each open finding write one line `PRIOR n: FIXED` or `PRIOR n: NOT FIXED -- <why>`, "
-                 "then `PRIOR FINDINGS: ALL FIXED` only if every one is fixed. While findings are open, "
-                 "an APPROVE without that line counts as a REJECT.")
+        text += (" Your open findings are listed with ids (%s). Answer each one on its own line, "
+                 "`PRIOR R<k>.<n>: FIXED` or `PRIOR R<k>.<n>: NOT FIXED -- <why>`. A finding closes only on its "
+                 "own FIXED line; an APPROVE that leaves any open counts as a REJECT." % ", ".join(open_ids(pending)))
     return text
 
 
@@ -333,10 +357,13 @@ def prefix(lens, entry, pr_paths):
     out.append("")
     pending = entry.get("pending") or []
     if pending:
-        out.append("Your findings from earlier rounds that are still open. Number them PRIOR 1, 2, ... in "
-                   "the order they appear and check each one against the code as it is now:")
-        for k, item in enumerate(pending, 1):
-            out.append("--- open from round %d (%s review, %s) ---" % (item["round"], item["mode"], item["verdict"]))
+        out.append("Your findings from earlier rounds that are still open: %s. Check each one against the "
+                   "code as it is now and answer it by its id (FINDING n of round k is R<k>.<n>):"
+                   % ", ".join(open_ids(pending)))
+        for item in pending:
+            out.append("--- round %d (%s review, %s); still open: %s ---" % (
+                item["round"], item["mode"], item["verdict"],
+                ", ".join("R%d.%d" % (item["round"], n) for n in item["ids"])))
             out.append(item["text"])
         out.append("")
     else:
@@ -537,21 +564,22 @@ def cmd_record(args):
             verdict, text, log = _lens_outcome(lens, args.out)
             mode = p["mode"]
             pending = p.get("pending") or []
+            own = [{"round": rnd, "mode": mode.lower(), "verdict": verdict, "text": text,
+                    "ids": finding_ids(text)}] if verdict == "REJECT" else []
             if mode == "DELTA" and verdict and pending:
-                confirmed = bool(CONFIRM_RE.search(text)) and not NOT_FIXED_RE.search(text)
-                if not confirmed and verdict == "APPROVE":
-                    _force_reject(lens, log, "delta re-review: the earlier findings were not each confirmed fixed "
-                                             "(PRIOR n: FIXED lines and PRIOR FINDINGS: ALL FIXED)")
+                fixed, _not_fixed = answers(text)
+                remaining = []
+                for it in pending:
+                    left = [n for n in it["ids"] if (it["round"], n) not in fixed]
+                    if left:
+                        remaining.append(dict(it, ids=left))
+                if remaining and verdict == "APPROVE":
+                    _force_reject(lens, log, "delta re-review: earlier findings not confirmed fixed: %s (each needs "
+                                             "its own PRIOR R<k>.<n>: FIXED line)" % ", ".join(open_ids(remaining)))
                     verdict = "REJECT"
-                    new_pending = pending
-                elif not confirmed:
-                    new_pending = pending + [{"round": rnd, "mode": "delta", "verdict": verdict, "text": text}]
-                else:
-                    new_pending = [{"round": rnd, "mode": "delta", "verdict": verdict, "text": text}] \
-                        if verdict == "REJECT" else []
+                new_pending = remaining + own
             else:
-                new_pending = [{"round": rnd, "mode": mode.lower(), "verdict": verdict, "text": text}] \
-                    if verdict == "REJECT" else []
+                new_pending = own
             if verdict is None or not plan.get("head_fp"):
                 why = "no verdict from this lens's own reviewer" if verdict is None else \
                     "the diff does not apply to repo_dir as its base"

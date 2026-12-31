@@ -41,6 +41,10 @@ ARL_GEMINI_SIDECAR_PATHS_DEFAULT="*migration* *Migration* *migrate* *alembic* *.
 # it off everywhere on a machine; unset means this default.
 ARL_GEMINI_SIDECAR_OWNERS="${ARL_GEMINI_SIDECAR_OWNERS-curran-gehring}"
 
+# With ARL_DELTA=1 every review numbers its blocking findings, so a later delta
+# re-review can answer each one by id (review_delta.py).
+ARL_DELTA_FINDING_RULE="Put each blocking finding on its own line that starts FINDING n: (FINDING 1:, FINDING 2:, ...), so a later re-review can answer each one by number."
+
 # arl_gemini_sidecar_decision <repo_dir> — print "on: <why>" or "off: <why>",
 # and succeed only for on. ARL_GEMINI_SIDECAR=1 or 0 always wins. Otherwise the
 # owner decides: ARL_REPO_OWNER when a caller names it (a git archive extract
